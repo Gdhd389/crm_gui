@@ -18,12 +18,19 @@ jobs:
         run: |
           python3 -m venv "$RUNNER_TEMP/security-tools"
           "$RUNNER_TEMP/security-tools/bin/pip" install detect-secrets==1.5.0
-          "$RUNNER_TEMP/security-tools/bin/detect-secrets" scan --all-files > "$RUNNER_TEMP/gui-secrets.json"
+          # Git runtime metadata can quote public commit SHAs in FETCH_HEAD.
+          # Keep all source and dotfiles covered, excluding only root Git metadata.
+          "$RUNNER_TEMP/security-tools/bin/detect-secrets" scan --all-files --exclude-files '^\.git/' > "$RUNNER_TEMP/gui-secrets.json"
           python3 - <<'PYSCAN'
           import json, os
           from pathlib import Path
           report = json.loads((Path(os.environ["RUNNER_TEMP"]) / "gui-secrets.json").read_text())
-          assert not report["results"], "Potential secrets found; review before publication"
+          findings = report["results"]
+          for filename, entries in findings.items():
+              for entry in entries:
+                  print(json.dumps({"filename": filename, "type": entry["type"], "line_number": entry["line_number"]}))
+          if findings:
+              raise SystemExit("Potential secrets found; review before publication")
           PYSCAN
       - name: Build public assets
         run: python3 scripts/build.py
