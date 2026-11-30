@@ -9,6 +9,7 @@ if (inviteToken)
   history.replaceState(null, "", location.pathname + location.search);
 let sessionEpoch = 0;
 let modalEpoch = 0;
+let authEpoch = 0;
 let session,
   staff,
   section,
@@ -114,6 +115,9 @@ function bindForm(root, fn) {
   });
 }
 function modal(title, html) {
+  clearImportState();
+  dialog.classList.remove("import-dialog");
+  dialog.removeAttribute("aria-busy");
   modalEpoch++;
   dialog.innerHTML =
     '<div class="dialog-head"><h2 id="dialog-title">' +
@@ -127,8 +131,13 @@ function modal(title, html) {
   if (!dialog.open) dialog.showModal();
 }
 function auth(mode) {
+  const ownAuth = ++authEpoch, ownSession = sessionEpoch;
+  const currentAuth = () => ownAuth === authEpoch && ownSession === sessionEpoch;
   const signup = mode === "register",
     creating = signup && !inviteToken;
+  let needsSetup = signup;
+  const mailFields = '<div id="mail" class="stack">' + btn("Получить код на почту", "mail", "secondary") +
+    field("Код из письма", "mail_code", "text", 'required inputmode="numeric" pattern="[0-9]{8}" maxlength="8" autocomplete="one-time-code"') + '<p class="meta" role="status"></p></div>';
   const title = signup
     ? creating
       ? "Создать организацию"
@@ -168,17 +177,7 @@ function auth(mode) {
       "email",
       'required maxlength="150" autocomplete="username"',
     ) +
-    (signup
-      ? '<div id="mail" class="stack">' +
-        btn("Получить код на почту", "mail", "secondary") +
-        field(
-          "Код из письма",
-          "mail_code",
-          "text",
-          'required inputmode="numeric" pattern="[0-9]{8}" maxlength="8"',
-        ) +
-        '<p class="meta" role="status"></p></div>'
-      : "") +
+    (signup ? mailFields : "") +
     field(
       "Пароль",
       "password",
@@ -209,59 +208,79 @@ function auth(mode) {
     "text",
     'required inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code"',
   );
-  if (signup) {
+  function bindMail() {
     action(app, "mail", async (e) => {
+      if (!currentAuth()) return;
       const button = e.currentTarget,
         input = app.querySelector("[name=email]"),
         message = app.querySelector("#mail [role=status]");
       if (!input.reportValidity()) return;
       button.disabled = true;
       try {
-        const reply = await request("email-code", { email: input.value });
+        const reply = await request("email-code", { email: input.value, purpose: signup ? "register" : "login" });
+        if (!currentAuth()) return;
         message.textContent = reply.local_mailbox
           ? "Тестовое письмо сохранено в папке var/mail сервера."
           : "Проверьте входящие письма. Код действует 10 минут.";
       } catch (err) {
-        message.textContent = err.message;
+        if (currentAuth()) message.textContent = err.message;
       } finally {
-        button.disabled = false;
+        if (currentAuth()) button.disabled = false;
       }
     });
   }
-  if (creating) {
-    factor.innerHTML =
+  function showSetup() {
+    needsSetup = true;
+    factor.innerHTML = (signup ? '' : '<p class="meta">Для входа настройте второй фактор. Подтвердите почту и добавьте ключ в приложение-аутентификатор.</p>' + mailFields) + '<div id="setup-factor" class="stack"></div>';
+    const setup = factor.querySelector("#setup-factor");
+    setup.innerHTML =
       btn("Настроить второй фактор", "setup", "secondary") +
       '<p class="error" role="alert"></p>';
-    action(factor, "setup", async (e) => {
+    if (!signup) bindMail();
+    action(setup, "setup", async (e) => {
+      if (!currentAuth()) return;
       e.currentTarget.disabled = true;
       try {
         const result = await request("setup", {});
-        factor.innerHTML =
+        if (!currentAuth()) return;
+        setup.innerHTML =
           '<p class="meta">Добавьте ключ в приложение-аутентификатор и введите шестизначный код.</p><code class="key">' +
           esc(result.secret) +
           "</code>" +
           otp;
       } catch (err) {
-        factor.querySelector(".error").textContent = err.message;
-        factor.querySelector("button").disabled = false;
+        if (currentAuth()) {
+          setup.querySelector(".error").textContent = err.message;
+          setup.querySelector("button").disabled = false;
+        }
       }
     });
   }
+  if (signup) { bindMail(); showSetup(); }
   action(app, "switch", () => auth(signup ? "login" : "register"));
   bindForm(app, async (values) => {
-    if (creating && !values.otp)
-      throw new Error("Настройте второй фактор для аккаунта создателя.");
+    if (!currentAuth()) return;
+    if (needsSetup && !values.otp)
+      throw new Error("Настройте второй фактор и введите код из приложения.");
     const answer = await request(signup ? "register" : "login", {
       ...values,
       invite: inviteToken,
     });
+    if (!currentAuth()) return;
+    if (answer.mfa_setup) {
+      showSetup();
+      return;
+    }
     if (answer.mfa) {
       factor.innerHTML = otp;
       factor.querySelector("input").focus();
       return;
     }
+    const next = await request("state");
+    if (!currentAuth()) return;
+    if (!next.user) throw new Error("Подтвердите вход вторым фактором.");
     inviteToken = "";
-    installSession(await request("state"));
+    installSession(next);
     if (new URL(session.frontend, location.origin).origin !== location.origin)
       location.replace(session.frontend);
     else await workspace();
@@ -349,6 +368,8 @@ let workspaceVersion = 0;
 function captureContext() { return {session:sessionEpoch, workspace:workspaceVersion}; }
 function currentContext(context, body) { return !!context && context.session === sessionEpoch && context.workspace === workspaceVersion && (!body || body.isConnected); }
 function installSession(next) {
+  clearImportState();
+  authEpoch++;
   sessionEpoch++;
   workspaceVersion++;
   session = next;
@@ -381,7 +402,8 @@ function orgDialog() {
   modal("Организация", '<div class="stack"><div class="org-choice">' + icon("shield") + '<div><strong>' + esc(session.user.org) + '</strong><p class="meta">Текущая организация</p></div><span class="tag">Активна</span></div><p class="meta">Сейчас один аккаунт состоит в одной организации. Переключение между несколькими организациями появится после согласования правил доступа.</p></div>');
 }
 async function workspace() {
-  const version = ++workspaceVersion;
+  clearImportState();
+  ++workspaceVersion;
   const preview = !api;
   const u = session.user;
   const context = captureContext();
@@ -413,7 +435,7 @@ async function workspace() {
   if (section === "counterparties") {
     await renderCounterparties(body, preview);
   } else if (section === "dashboard") {
-    renderDashboard(body, preview, version);
+    renderDashboard(body);
   } else if (section === "staff" && u.owner) {
     if (preview) { body.innerHTML = '<section class="panel empty-state">' + icon("staff") + '<h2>Ваша команда — в одном пространстве</h2><p>После подключения сервера здесь появятся сотрудники, приглашения и роли организации.</p></section>'; return; }
     body.innerHTML = '<p class="loading" role="status">Загрузка сотрудников…</p>';
@@ -425,16 +447,8 @@ function renderError(body, message, retry) {
   body.innerHTML = '<div class="panel empty-state"><h2>Не удалось загрузить данные</h2><p role="alert">' + esc(message) + '</p>' + btn("Повторить", "retry", "secondary") + '</div>';
   action(body, "retry", retry);
 }
-function renderDashboard(body, preview, version) {
-  body.innerHTML = '<section class="welcome-panel"><div><span class="welcome-label">Рабочий день начинается здесь</span><h2>Здравствуйте, ' + esc(session.user.name.split(/\s+/)[0]) + '.</h2><p>Соберите клиентскую базу, назначьте ответственных<br class="desktop-break"> и держите контакты вашей команды в порядке.</p>' + btn("Открыть контрагентов", "open-counterparties") + '</div><div class="welcome-art" aria-hidden="true"><div></div><div></div><div></div><div></div></div></section>' +
-    '<div class="dashboard-grid"><section class="metric-card"><span class="metric-label">Контрагенты</span><strong id="counterparty-count">' + (preview ? '—' : '…') + '</strong><p>' + (session.user.owner ? 'В базе организации' : 'Назначенные вам') + '</p></section><section class="metric-card"><span class="metric-label">Задачи и визиты</span><strong>—</strong><p>Модуль планирования в разработке</p></section><section class="metric-card"><span class="metric-label">Отчёты сотрудников</span><strong>—</strong><p>Модуль отчётов в разработке</p></section></div>' +
-    '<div class="section-heading"><h2>Рабочее пространство</h2><span class="meta">Основа CRM</span></div><div class="quick-grid"><button class="quick-card" data-go="counterparties">' + icon("counterparties") + '<strong>Клиентская база</strong><span>Контрагенты, фильтры и ответственные</span></button><button class="quick-card" data-go="staff">' + icon("staff") + '<strong>' + (session.user.owner ? 'Управление командой' : 'Мой профиль') + '</strong><span>' + (session.user.owner ? 'Сотрудники, приглашения и роли' : 'Контактная информация аккаунта') + '</span></button></div>';
-  action(body, "open-counterparties", () => { section = "counterparties"; workspace(); });
-  body.querySelectorAll("[data-go]").forEach(b => b.onclick = () => {
-    if (b.dataset.go === "staff" && !session.user.owner) { if (!preview) profileDialog(); return; }
-    section = b.dataset.go; workspace();
-  });
-  if (!preview) request("counterparties?page_size=1").then(data => { if (body.isConnected && version === workspaceVersion) body.querySelector("#counterparty-count").textContent = String(data.total); }).catch(() => { if (body.isConnected) body.querySelector("#counterparty-count").textContent = "Недоступно"; });
+function renderDashboard(body) {
+  body.innerHTML = '<section class="panel empty-state"><h2>Пока пусто</h2><p>Содержимое дашборда появится позже.</p></section>';
 }
 function renderUpcoming(body, key) {
   const descriptions = {
@@ -455,8 +469,8 @@ function cpQuery() {
 function selectOptions(items, value, empty = "Не назначен") {
   return '<option value="">' + esc(empty) + '</option>' + items.map(i => '<option value="' + esc(i.id ?? i.key ?? i) + '" ' + (String(i.id ?? i.key ?? i) === String(value ?? "") ? 'selected' : '') + '>' + esc(i.name ?? i.label ?? i) + '</option>').join("");
 }
-function statusLabel(status) { return cp.options?.statuses.find(s => s.key === status)?.label || status; }
-function statusClass(status) { return ["new","refused","interested","competitor","client"].includes(status) ? status : "new"; }
+function statusLabel(status) { return cp.options?.statuses.find(s => s.key === status)?.label || (status ? status : "Не задан"); }
+function statusClass(status) { return ["new","refused","interested","competitor","client"].includes(status) ? status : "unset"; }
 async function renderCounterparties(body, preview) {
   const context = captureContext();
   cp.request++;
@@ -471,9 +485,9 @@ async function renderCounterparties(body, preview) {
   if (!currentContext(context, body)) return;
   const manage = cp.options.can_manage && !preview;
   const heading = app.querySelector(".heading-actions");
-  if (manage) { heading.innerHTML = btn(icon("plus") + "Добавить контрагента", "create-counterparty"); action(heading, "create-counterparty", () => counterpartyDialog(null, body)); }
+  if (manage) { heading.innerHTML = btn("Импорт", "import-counterparties", "secondary") + btn(icon("plus") + "Добавить контрагента", "create-counterparty"); action(heading, "create-counterparty", () => counterpartyDialog(null, body)); action(heading, "import-counterparties", () => importDialog(body)); }
   body.innerHTML = '<div class="counterparty-toolbar"><div class="search-field">' + icon("search") + '<input type="search" id="cp-search" aria-label="Поиск контрагентов по названию" placeholder="Поиск по названию" maxlength="200"></div><div class="toolbar-buttons">' + btn(icon("filter") + 'Фильтры <span class="filter-count" hidden></span>', "filters", "secondary") + (manage ? btn("Массовые действия", "batch", "secondary") : '') + '</div></div>' +
-    '<div class="filter-panel" hidden><label>Статус<select data-filter="status">' + selectOptions(cp.options.statuses, cp.status, "Все статусы") + '</select></label><label>Город<select data-filter="city">' + selectOptions(cp.options.cities, cp.city, "Все города") + '</select></label><label>Ответственный<select data-filter="assignee">' + selectOptions(cp.options.assignees, cp.assignee, "Все сотрудники") + '</select></label>' + btn("Сбросить", "reset-filters", "text-button") + '</div>' +
+    '<div class="filter-panel" hidden><label>Статус<select data-filter="status">' + selectOptions(cp.options.statuses.map(s => ({...s, key:s.key === "" ? "unassigned" : s.key})), cp.status, "Все статусы") + '</select></label><label>Город<select data-filter="city">' + selectOptions(cp.options.cities, cp.city, "Все города") + '</select></label><label>Ответственный<select data-filter="assignee">' + selectOptions(cp.options.assignees, cp.assignee, "Все сотрудники") + '</select></label>' + btn("Сбросить", "reset-filters", "text-button") + '</div>' +
     '<div class="bulk-bar" hidden><strong data-selected-count></strong><div class="actions">' + btn("Изменить статус", "bulk-status", "secondary") + btn("Изменить город", "bulk-city", "secondary") + btn("Назначить ответственного", "bulk-assignee", "secondary") + btn("В архив", "bulk-archive", "text-danger") + '</div></div><div class="table-card"><div class="table-caption"><span><strong>Все контрагенты</strong> <span id="cp-total" class="count-badge">…</span></span><span class="table-tip">' + (manage ? 'Редактируйте поля прямо в таблице' : 'Доступные вам записи') + '</span></div><div class="table-area" aria-live="polite"></div><div class="table-footer"></div></div>';
   const searchInput = body.querySelector("#cp-search");
   searchInput.value = cp.q;
@@ -509,8 +523,9 @@ async function loadCounterpartyRows(body, preview = false) {
     const data = await request("counterparties?" + cpQuery());
     if (!currentContext(context, body) || sequence !== cp.request) return;
     const lastPage = Math.max(1,Math.ceil(data.total / data.page_size));
-    if (data.page > lastPage) { cp.page = lastPage; await loadCounterpartyRows(body, preview); return; }
+    if (data.page > lastPage) { cp.page = lastPage; return await loadCounterpartyRows(body, preview); }
     cp.data = data; cp.dataContext = context; cp.page = data.page; renderCounterpartyRows(body, false);
+    return true;
   } catch (err) {
     if (!currentContext(context, body) || sequence !== cp.request) return;
     table.innerHTML = '<div class="table-error"><p role="alert">' + esc(err.message) + '</p>' + btn("Повторить", "retry", "secondary") + '</div>';
@@ -532,7 +547,7 @@ function renderCounterpartyRows(body, preview = false) {
     const status = manage ? '<select class="cell-select status-select status-' + statusClass(item.status) + '" aria-label="Статус" data-field="status" ' + controls + '>' + cp.options.statuses.map(s => '<option value="' + esc(s.key) + '" ' + (s.key === item.status ? 'selected' : '') + '>' + esc(s.label) + '</option>').join("") + '</select>' : '<span class="status-tag status-' + statusClass(item.status) + '">' + esc(statusLabel(item.status)) + '</span>';
     const city = manage ? '<input class="cell-input city-input" aria-label="Город" data-field="city" ' + controls + 'value="' + esc(item.city) + '" maxlength="120" placeholder="Не указан">' : esc(item.city || "—");
     const assignee = manage ? '<select class="cell-select assignee-select" aria-label="Ответственный" data-field="assignee_id" ' + controls + '>' + selectOptions(cp.options.assignees,item.assignee_id) + '</select>' : esc(item.assignee_name || "Не назначен");
-    return '<tr data-row="' + item.id + '" ' + (cp.selected.has(item.id) ? 'class="row-selected"' : '') + '>' + (col ? '<td class="check-cell"><input type="checkbox" data-select="' + item.id + '" aria-label="Выбрать ' + esc(item.name) + '" ' + (cp.selected.has(item.id) ? 'checked' : '') + '></td>' : '') + '<td><div class="name-cell">' + name + (manage ? '<button class="icon-button open-record" data-detail="' + item.id + '" aria-label="Открыть карточку ' + esc(item.name) + '">' + icon("open") + '</button>' : '') + '</div><span class="record-address">' + esc(item.address || "Адрес не указан") + '</span></td><td>' + phone + '</td><td>' + status + '</td><td>' + city + '</td><td>' + assignee + '</td>' + (manage ? '<td class="row-actions"><button class="icon-button archive-record" data-archive="' + item.id + '" aria-label="Переместить в архив ' + esc(item.name) + '">' + icon("archive") + '</button></td>' : '') + '</tr>';
+    return '<tr data-row="' + item.id + '" ' + (cp.selected.has(item.id) ? 'class="row-selected"' : '') + '>' + (col ? '<td class="check-cell"><input type="checkbox" data-select="' + item.id + '" aria-label="Выбрать ' + esc(item.name) + '" ' + (cp.selected.has(item.id) ? 'checked' : '') + '></td>' : '') + '<td><div class="name-cell">' + name + (manage ? '<button class="icon-button open-record" data-detail="' + item.id + '" aria-label="Открыть карточку ' + esc(item.name) + '">' + icon("open") + '</button>' : '') + '</div><span class="record-address">' + esc(item.address || "Адрес не указан") + '</span>' + (item.network ? '<span class="network-badge">Сеть: ' + esc(item.network.name) + '</span>' : '') + '</td><td>' + phone + '</td><td>' + status + '</td><td>' + city + '</td><td>' + assignee + '</td>' + (manage ? '<td class="row-actions"><button class="icon-button archive-record" data-archive="' + item.id + '" aria-label="Переместить в архив ' + esc(item.name) + '">' + icon("archive") + '</button></td>' : '') + '</tr>';
   }).join("") + '</tbody></table></div>' + (!items.length ? '<div class="table-empty">' + icon("counterparties") + '<h2>' + (cp.q || cp.status || cp.city || cp.assignee ? "Ничего не найдено" : "Начните с первого контрагента") + '</h2><p>' + (preview ? "Подключите сервер, чтобы создавать и редактировать клиентскую базу." : cp.q || cp.status || cp.city || cp.assignee ? "Попробуйте изменить поисковый запрос или сбросить фильтры." : manage ? "Добавьте компанию и назначьте сотрудника, который будет с ней работать." : "Здесь появятся контрагенты, которых назначит вам руководитель.") + '</p>' + (manage && !cp.q && !cp.status && !cp.city && !cp.assignee ? btn(icon("plus") + "Добавить контрагента", "first-counterparty") : '') + '</div>' : '');
   action(table, "first-counterparty", () => counterpartyDialog(null, body));
   if (manage) table.querySelectorAll("[data-row]").forEach(row => row.oncontextmenu = e => { e.preventDefault(); archiveDialog([Number(row.dataset.row)], body); });
@@ -582,7 +597,7 @@ function updateSelection(body) {
   if (all) { const count = cp.data.items.filter(i => cp.selected.has(i.id)).length; all.checked = !!cp.data.items.length && count === cp.data.items.length; all.indeterminate = count > 0 && count < cp.data.items.length; }
 }
 function counterpartyForm(item) {
-  return '<form method="post" class="stack counterparty-form">' + field("Название *", "name", "text", 'required maxlength="200" autocomplete="organization"') + '<div class="form-grid">' + field("Телефон", "phone", "tel", 'maxlength="32" placeholder="+7 999 123-45-67" autocomplete="tel"') + field("Город", "city", "text", 'maxlength="120" autocomplete="address-level2"') + '</div>' + field("Адрес", "address", "text", 'maxlength="500" autocomplete="street-address"') + field("Сайт", "website", "url", 'maxlength="500" placeholder="https://example.com"') + '<div class="form-grid"><label>Статус<select name="status">' + cp.options.statuses.map(s => '<option value="' + esc(s.key) + '">' + esc(s.label) + '</option>').join("") + '</select></label><label>Ответственный<select name="assignee_id">' + selectOptions(cp.options.assignees,item?.assignee_id) + '</select></label></div><p class="meta">Телефон укажите с кодом страны: + и от 8 до 15 цифр. Пробелы, скобки и дефисы допустимы.</p>' + submit(item ? "Сохранить изменения" : "Добавить контрагента") + '</form>';
+  return '<form method="post" class="stack counterparty-form">' + field("Название *", "name", "text", 'required maxlength="200" autocomplete="organization"') + '<div class="form-grid">' + field("Телефон", "phone", "tel", 'maxlength="32" placeholder="+7 999 123-45-67" autocomplete="tel"') + field("Город", "city", "text", 'maxlength="120" autocomplete="address-level2"') + '</div>' + field("Адрес", "address", "text", 'maxlength="500" autocomplete="street-address"') + field("Сайт", "website", "url", 'maxlength="500" placeholder="https://example.com"') + '<div class="form-grid"><label>Статус<select name="status">' + cp.options.statuses.map(s => '<option value="' + esc(s.key) + '" ' + (s.key === (item?.status ?? "new") ? 'selected' : '') + '>' + esc(s.label) + '</option>').join("") + '</select></label><label>Ответственный<select name="assignee_id">' + selectOptions(cp.options.assignees,item?.assignee_id) + '</select></label></div><p class="meta">Телефон укажите с кодом страны: + и от 8 до 15 цифр. Пробелы, скобки и дефисы допустимы.</p>' + submit(item ? "Сохранить изменения" : "Добавить контрагента") + '</form>';
 }
 function counterpartyDialog(item, body) {
   const context = captureContext();
@@ -642,6 +657,185 @@ function bulkDialog(key, body) {
   const ownModal = modalEpoch;
   bindForm(dialog, async values => { const value = key === "assignee" ? (values.value ? Number(values.value) : null) : values.value; await request("counterparties/bulk",{ids,action:key,value}); if (!currentContext(context, body) || ownModal !== modalEpoch) return; dialog.close(); cp.selected.clear(); await loadCounterpartyRows(body); if (currentContext(context, body)) toast("Изменения применены"); });
 }
+// Import state is memory-only and belongs to this dialog, workspace and session.
+let importState = null;
+function clearImportState() {
+  if (!importState) return;
+  const state = importState;
+  importState = null;
+  state.operation++;
+  state.controller?.abort();
+  state.controller = null;
+  for (const [href, timer] of state.downloads) { clearTimeout(timer); URL.revokeObjectURL(href); }
+  state.downloads.clear();
+  state.file = state.preview = state.result = null;
+  state.pending = false;
+  if (state.nodes) state.nodes.file.value = "";
+  state.nodes = null;
+  if (dialog.open) dialog.close();
+  dialog.replaceChildren();
+  dialog.classList.remove("import-dialog", "wide-dialog");
+  dialog.removeAttribute("aria-busy");
+}
+function currentImport(state) {
+  return importState === state && state.modal === modalEpoch && currentContext(state.context, state.body) && dialog.open;
+}
+async function importRequest(path, {form, signal, blob = false} = {}) {
+  const epoch = sessionEpoch;
+  const options = {credentials:"include",cache:"no-store",signal};
+  if (form) Object.assign(options,{method:"POST",headers:{"X-CSRFToken":session.csrf},body:form});
+  const response = await fetch(api + "/api/" + path,options);
+  if (!response.ok) {
+    const data = await response.json().catch(() => ({}));
+    if (epoch !== sessionEpoch) throw new Error("Сессия изменилась. Повторите действие.");
+    const error = new Error(data.error || "Не удалось выполнить импорт. Повторите попытку.");
+    error.status = response.status;
+    throw error;
+  }
+  const data = blob ? await response.blob() : await response.json();
+  if (epoch !== sessionEpoch) throw new Error("Сессия изменилась. Повторите действие.");
+  return data;
+}
+function canConfirmImport(state) {
+  return !!(currentImport(state) && !state.pending && state.file && state.preview?.can_import &&
+    state.preview.error_count === 0 && state.preview.to_create > 0 &&
+    typeof state.preview.preview_token === "string" && state.preview.preview_token);
+}
+function importDialog(body) {
+  if (!api || !cp.options?.can_manage || !session.user?.owner) return;
+  const context = captureContext();
+  modal("Импорт контрагентов", '<div class="import-intro"><p>Загрузите Excel или JSON, проверьте результат и подтвердите добавление. До подтверждения база не изменится.</p></div><div class="import-templates"><span>Скачать шаблон</span>' + btn("Excel .xlsx", "template-xlsx", "secondary") + btn("JSON", "template-json", "secondary") + '</div><form id="import-form" class="stack"><label>Файл .xlsx или .json<input type="file" name="file" accept=".xlsx,.json" required></label><p class="meta import-file-hint">До 5 МБ и 5000 строк. Обязательно только название. Остальные ячейки можно оставить пустыми.</p><details class="import-format"><summary>Формат и правила импорта</summary><p>Столбцы шаблона Excel: «Название», «Телефон», «Статус», «Город», «Адрес», «Сайт», «Ответственный». В Excel также принимаются английские названия полей из JSON; повтор одного поля на двух языках не допускается. JSON — массив объектов с ключами <code>name, phone, status, city, address, website, assignee_id</code>. В поле «Ответственный» укажите ID действующего сотрудника организации или оставьте его пустым. Формулы Excel и неизвестные столбцы не принимаются.</p><p>Совпали название и адрес — строка будет пропущена, в том числе если оба адреса пусты. Одинаковые названия по разным адресам объединяются в сеть. Разные названия по одному адресу остаются отдельными контрагентами.</p><p>Пустые поля останутся пустыми. Дубли из архива также пропускаются — импорт не восстанавливает и не обновляет записи.</p></details><div class="import-file-name" role="status"></div><p class="error import-error" role="alert"></p><div class="actions">' + '<button class="btn" type="submit" data-act="import-preview">Проверить файл</button>' + '</div></form><div class="import-progress" role="status" hidden></div><div class="import-preview" hidden></div><div class="import-confirm-actions" hidden>' + btn("Подтвердить импорт", "import-confirm") + '<p class="meta">Будут добавлены только новые записи. Дубли не изменятся. Предпросмотр действует 30 минут.</p></div><div class="import-result" role="status" hidden></div>');
+  dialog.classList.add("wide-dialog","import-dialog");
+  const state = {context,body,modal:modalEpoch,file:null,preview:null,result:null,pending:false,stage:"file",operation:0,controller:null,downloads:new Map(),refreshed:false,nodes:{
+    file:dialog.querySelector('[name="file"]'), error:dialog.querySelector(".import-error"), name:dialog.querySelector(".import-file-name"),
+    preview:dialog.querySelector(".import-preview"), progress:dialog.querySelector(".import-progress"), confirm:dialog.querySelector('[data-act="import-confirm"]'),
+    confirmActions:dialog.querySelector(".import-confirm-actions"), result:dialog.querySelector(".import-result"), form:dialog.querySelector("#import-form"),
+  }};
+  importState = state;
+  state.nodes.file.addEventListener("change", () => {
+    if (!currentImport(state)) return;
+    state.operation++; state.controller?.abort(); state.controller = null; state.pending = false;
+    state.preview = state.result = null; state.stage = "file";
+    state.file = state.nodes.file.files[0] || null;
+    state.nodes.error.textContent = "";
+    state.nodes.name.textContent = state.file ? state.file.name : "";
+    renderImportState(state);
+  });
+  state.nodes.form.addEventListener("submit", e => { e.preventDefault(); previewImport(state); });
+  action(dialog,"import-confirm",() => confirmImport(state));
+  for (const format of ["xlsx","json"]) action(dialog,"template-"+format,() => downloadImportTemplate(state,format));
+  renderImportState(state);
+}
+function renderImportState(state) {
+  if (!currentImport(state)) return;
+  const nodes = state.nodes;
+  for (const button of dialog.querySelectorAll("button")) button.disabled = state.pending;
+  nodes.file.disabled = state.pending || !!state.result;
+  nodes.form.hidden = !!state.result;
+  nodes.progress.hidden = !state.pending;
+  nodes.progress.textContent = state.stage === "confirming" ? "Добавляем контрагентов… Дождитесь результата." : state.stage === "template" ? "Подготавливаем шаблон…" : "Проверяем файл и ищем дубли…";
+  dialog.setAttribute("aria-busy",String(state.pending));
+  nodes.preview.hidden = !state.preview;
+  if (!state.preview) nodes.preview.replaceChildren();
+  nodes.confirmActions.hidden = !state.preview || !!state.result;
+  nodes.confirm.disabled = !canConfirmImport(state);
+  nodes.result.hidden = !state.result;
+  if (!state.result) nodes.result.replaceChildren();
+  if (state.preview) renderImportPreview(state);
+  if (state.result) {
+    nodes.result.innerHTML = '<div class="import-success"><strong>Импорт завершён</strong><p>Добавлено контрагентов: <b>' + esc(state.result.created) + '</b>. Пропущено дублей: <b>' + esc(state.result.skipped) + '</b>. Создано сетей: <b>' + esc(state.result.networks_created) + '</b>.</p><p class="meta">' + (state.pending ? 'Обновляем список…' : state.refreshed ? 'Список обновлён с сохранением текущих фильтров.' : 'Список не удалось обновить. Откройте раздел «Контрагенты» заново.') + '</p>' + btn("Готово", "import-done", "secondary") + '</div>';
+    nodes.result.querySelector('[data-act="import-done"]').disabled = state.pending;
+    action(nodes.result,"import-done",() => { if (currentImport(state)) dialog.close(); });
+  }
+}
+function renderImportPreview(state) {
+  const preview = state.preview;
+  const outcome = {create:"Будет добавлен",duplicate:"Дубль · пропуск",error:"Ошибка"};
+  const metrics = [["Строк в файле",preview.total],["Будет добавлено",preview.to_create],["Дубли",preview.duplicates],["Ошибки",preview.error_count]];
+  state.nodes.preview.innerHTML = '<h3>Результат проверки</h3><div class="import-metrics">' + metrics.map(([label,value]) => '<div><strong>' + esc(value) + '</strong><span>' + label + '</span></div>').join("") + '</div><p class="meta">Новых сетей: ' + esc(preview.networks_to_create) + '. Пустых строк пропущено: ' + esc(preview.empty_rows) + '.</p>' +
+    (preview.error_count ? '<div class="import-validation"><strong>Исправьте ошибки в файле и проверьте его заново</strong><ul>' + preview.errors.map(error => '<li>Строка ' + esc(error.row) + ': ' + esc(error.message) + '</li>').join("") + '</ul>' + (preview.error_count > preview.errors.length ? '<p>Показаны первые ' + preview.errors.length + ' ошибок из ' + esc(preview.error_count) + '.</p>' : '') + '</div>' : preview.to_create === 0 ? '<p class="notice">Новых записей нет. Импорт не изменит базу.</p>' : '') +
+    '<div class="import-preview-table table-scroll"><table><thead><tr><th>Строка</th><th>Название</th><th>Адрес</th><th>Статус</th><th>Результат</th></tr></thead><tbody>' + preview.rows.map(row => '<tr><td>' + esc(row.row) + '</td><td><strong>' + esc(row.name) + '</strong>' + (row.network_name ? '<span class="network-badge">Сеть: ' + esc(row.network_name) + '</span>' : '') + '</td><td>' + esc(row.address || "—") + '</td><td>' + esc(statusLabel(row.status)) + '</td><td><span class="import-outcome outcome-' + (["create","duplicate","error"].includes(row.result) ? row.result : "error") + '">' + esc(outcome[row.result] || "Ошибка") + '</span></td></tr>').join("") + '</tbody></table></div><p class="import-preview-limit meta">Показано строк: ' + preview.rows.length + ' из ' + esc(preview.total) + '. Подтверждение применяется ко всему проверенному файлу.</p>';
+}
+function validImportFile(file) {
+  if (!file || !/\.(xlsx|json)$/i.test(file.name)) throw new Error("Выберите файл .xlsx или .json из шаблона.");
+  if (!file.size) throw new Error("Файл пуст. Выберите заполненный шаблон.");
+  if (file.size > 5 * 1024 * 1024) throw new Error("Размер файла превышает 5 МБ.");
+}
+async function previewImport(state) {
+  if (!currentImport(state) || state.pending) return;
+  state.nodes.error.textContent = "";
+  try { validImportFile(state.file); } catch (error) { state.nodes.error.textContent = error.message; return; }
+  state.preview = state.result = null; state.pending = true; state.stage = "previewing";
+  const operation = ++state.operation;
+  state.controller = new AbortController();
+  const form = new FormData(); form.append("file",state.file);
+  renderImportState(state);
+  try {
+    const preview = await importRequest("counterparties/import/preview",{form,signal:state.controller.signal});
+    if (!currentImport(state) || operation !== state.operation) return;
+    state.preview = preview; state.stage = "preview";
+  } catch (error) {
+    if (!currentImport(state) || operation !== state.operation) return;
+    state.nodes.error.textContent = error.message;
+    state.stage = "file";
+  } finally {
+    if (currentImport(state) && operation === state.operation) { state.pending = false; state.controller = null; renderImportState(state); }
+  }
+}
+async function confirmImport(state) {
+  if (!canConfirmImport(state)) return;
+  state.nodes.error.textContent = "";
+  state.pending = true; state.stage = "confirming";
+  const operation = ++state.operation;
+  state.controller = new AbortController();
+  const form = new FormData(); form.append("file",state.file); form.append("preview_token",state.preview.preview_token);
+  renderImportState(state);
+  try {
+    const result = await importRequest("counterparties/import/confirm",{form,signal:state.controller.signal});
+    if (!currentImport(state) || operation !== state.operation) return;
+    state.result = result; state.preview = null; state.file = null; state.nodes.file.value = ""; state.stage = "complete";
+    cp.selected.clear(); cp.page = 1;
+    renderImportState(state);
+    const options = await request("counterparties/options");
+    if (!currentImport(state) || operation !== state.operation) return;
+    cp.options = options;
+    state.refreshed = !!(await loadCounterpartyRows(state.body));
+  } catch (error) {
+    if (!currentImport(state) || operation !== state.operation) return;
+    state.nodes.error.textContent = error.message;
+    if (state.result) state.stage = "complete";
+    else if ([400,401,403,409,410,413,415].includes(error.status)) {
+      state.preview = null; state.stage = "file";
+      state.nodes.error.textContent += " Проверьте файл заново перед подтверждением.";
+    } else state.stage = "preview";
+  } finally {
+    if (currentImport(state) && operation === state.operation) { state.pending = false; state.controller = null; renderImportState(state); }
+  }
+}
+async function downloadImportTemplate(state,format) {
+  if (!currentImport(state) || state.pending) return;
+  state.nodes.error.textContent = "";
+  state.pending = true; state.stage = "template";
+  const operation = ++state.operation;
+  state.controller = new AbortController();
+  renderImportState(state);
+  try {
+    const blob = await importRequest("counterparties/import/template?format=" + format,{signal:state.controller.signal,blob:true});
+    if (!currentImport(state) || operation !== state.operation) return;
+    const href = URL.createObjectURL(blob);
+    const timer = setTimeout(() => { URL.revokeObjectURL(href); state.downloads.delete(href); },1000);
+    state.downloads.set(href,timer);
+    const link = document.createElement("a"); link.href = href; link.download = "crm-counterparties-template." + format;
+    document.body.append(link); link.click(); link.remove();
+  } catch (error) {
+    if (currentImport(state) && operation === state.operation) state.nodes.error.textContent = error.message;
+  } finally {
+    if (currentImport(state) && operation === state.operation) { state.pending = false; state.controller = null; state.stage = state.preview ? "preview" : state.result ? "complete" : "file"; renderImportState(state); }
+  }
+}
+dialog.addEventListener("cancel",event => { if (importState?.pending) event.preventDefault(); });
+dialog.addEventListener("close",() => { if (!dialog.open) { clearImportState(); dialog.classList.remove("import-dialog"); dialog.removeAttribute("aria-busy"); } });
+
 dialog.addEventListener("close", () => dialog.classList.remove("wide-dialog"));
 
 function inviteDialog() {
