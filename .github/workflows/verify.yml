@@ -1,0 +1,47 @@
+name: Verify CRM interface
+on:
+  pull_request:
+  push:
+    branches-ignore: [gh-pages]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Validate JavaScript and session isolation
+        run: |
+          for script in web/*.js; do node --check "$script"; done
+          node tests/session-state.mjs
+      - name: Scan source for secrets
+        run: |
+          python3 -m venv "$RUNNER_TEMP/security-tools"
+          "$RUNNER_TEMP/security-tools/bin/pip" install detect-secrets==1.5.0
+          # Git runtime metadata can quote public commit SHAs in FETCH_HEAD.
+          # Keep all source and dotfiles covered, excluding only root Git metadata.
+          "$RUNNER_TEMP/security-tools/bin/detect-secrets" scan --all-files --exclude-files '^\.git/' > "$RUNNER_TEMP/gui-secrets.json"
+          python3 - <<'PYSCAN'
+          import json, os
+          from pathlib import Path
+          report = json.loads((Path(os.environ["RUNNER_TEMP"]) / "gui-secrets.json").read_text())
+          findings = report["results"]
+          for filename, entries in findings.items():
+              for entry in entries:
+                  print(json.dumps({"filename": filename, "type": entry["type"], "line_number": entry["line_number"]}))
+          if findings:
+              raise SystemExit("Potential secrets found; review before publication")
+          PYSCAN
+      - name: Build public assets
+        run: python3 scripts/build.py
+      - name: Check public artifact boundary
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          expected = {"index.html", "app.js", "style.css", "config.js", ".nojekyll", "admin-ui.js", "work-ui.js", "content-ui.js", "assistant-ui.js"}
+          actual = {path.name for path in Path("dist").iterdir()}
+          assert actual == expected, f"Unexpected public build files: {actual ^ expected}"
+          assert not any(path.is_dir() or path.is_symlink() for path in Path("dist").iterdir())
+          PY

@@ -1,4 +1,4 @@
-"""Build only the four public browser assets in a fresh directory."""
+"""Copy an explicit browser asset allowlist into a fresh public directory."""
 import json
 import os
 from pathlib import Path
@@ -14,7 +14,7 @@ if api:
         raise ValueError("CRM_AUTH_ORIGIN must be a dedicated HTTPS origin")
 out = root / "dist"
 out.mkdir(exist_ok=False)
-for name in ("index.html", "app.js", "style.css"):
+for name in ("index.html", "app.js", "style.css", "admin-ui.js", "work-ui.js", "content-ui.js", "assistant-ui.js"):
     shutil.copyfile(root / "web" / name, out / name)
 (out / "config.js").write_text("window.CRM_API_ORIGIN = " + json.dumps(api) + ";\n")
 (out / ".nojekyll").touch()
