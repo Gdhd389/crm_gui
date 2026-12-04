@@ -95,12 +95,57 @@
     const root=modal(ctx,"Запросить перенос",`<form class="stack"><p>Решение принимает постановщик. До согласования действует прежний срок.</p>${field(ctx,"Начало","start_at","datetime-local",localValue(t.start_at,tz),"required")}${field(ctx,"Окончание","end_at","datetime-local",localValue(t.end_at,tz),"required")}${field(ctx,"Срок отчёта","deadline_at","datetime-local",localValue(t.deadline_at,tz),"required")}<label>Причина<textarea name="reason" rows="3" maxlength="5000" required></textarea></label>${errors}<button type="submit" class="btn">Отправить запрос</button></form>`);
     bind(ctx,root,async(fd,_,current)=>{ await ctx.request(`work/tasks/${t.id}/reschedule`,{start_at:toISO(fd.get("start_at"),tz),end_at:toISO(fd.get("end_at"),tz),deadline_at:toISO(fd.get("deadline_at"),tz),reason:fd.get("reason")});if(current()){root.close();await reload();ctx.toast("Запрос передан постановщику");} });
   }
-  async function scheduleForm(ctx,config,reload) {
-    const result=await ctx.request("work/schedule");if(!ctx.current())return;
-    const s=result.schedule;
-    const root=modal(ctx,"Мой рабочий график",`<form class="stack">${field(ctx,"Часовой пояс","timezone","text",s.timezone,"required maxlength=64")}<fieldset><legend>Рабочие дни</legend>${weekdays.map((label,i)=>`<label><input type="checkbox" name="weekdays" value="${i}" ${s.weekdays.includes(i)?"checked":""}> ${label}</label>`).join("")}</fieldset>${field(ctx,"Начало работы","work_start","time",s.work_start,"required")}${field(ctx,"Окончание работы","work_end","time",s.work_end,"required")}${field(ctx,"Начало обеда","lunch_start","time",s.lunch_start,"required")}<p class="meta">Обед ${s.lunch_minutes} минут в окне ${ctx.esc(s.lunch_window_start)}–${ctx.esc(s.lunch_window_end)}. Уже запланированные задачи проверяются перед сохранением.</p>${errors}<button class="btn" type="submit">Сохранить график</button></form>`);
-    bind(ctx,root,async(fd,_,current)=>{await ctx.request("work/schedule",{timezone:fd.get("timezone"),weekdays:fd.getAll("weekdays").map(Number),work_start:fd.get("work_start"),work_end:fd.get("work_end"),lunch_start:fd.get("lunch_start"),lunch_minutes:s.lunch_minutes});if(current()){root.close();await reload();ctx.toast("График сохранён");}});
+  async function scheduleForm(ctx, employee, onSave = () => {}) {
+    const {schedule: s, can_edit: canEdit} = await ctx.request(`work/schedule?user_id=${employee.id}`);
+    if (!ctx.current()) return;
+    const root = modal(ctx, employee.id === ctx.user.id ? "Мой рабочий график" : "Рабочий график сотрудника", `
+      <form class="stack schedule-form">
+        <p class="schedule-person">${ctx.esc(employee.name)}</p>
+        <fieldset ${canEdit ? "" : "disabled"}>
+          <legend>Рабочие дни</legend>
+          <div class="schedule-days">${weekdays.map((label, day) => `<label class="check-label">
+            <input type="checkbox" name="weekdays" value="${day}" ${s.weekdays.includes(day) ? "checked" : ""}> ${label}
+          </label>`).join("")}</div>
+        </fieldset>
+        <fieldset ${canEdit ? "" : "disabled"}>
+          <legend>Рабочее время</legend>
+          <div class="schedule-fields">
+            ${field(ctx, "Начало работы", "work_start", "time", s.work_start, "required")}
+            ${field(ctx, "Окончание работы", "work_end", "time", s.work_end, "required")}
+          </div>
+          ${field(ctx, "Часовой пояс", "timezone", "text", s.timezone, 'required maxlength="64" placeholder="Europe/Moscow"')}
+        </fieldset>
+        <fieldset ${canEdit ? "" : "disabled"}>
+          <legend>Обед</legend>
+          <div class="schedule-fields">
+            ${field(ctx, "Начало обеда", "lunch_start", "time", s.lunch_start, "required")}
+            ${field(ctx, "Длительность, мин", "lunch_minutes", "number", s.lunch_minutes, 'required min="15" max="180"')}
+          </div>
+        </fieldset>
+        ${canEdit ? '<p class="meta">Изменения применятся к графику этого сотрудника. CRM проверит будущие задачи перед сохранением.</p>' : ''}
+        ${errors}
+        ${canEdit ? '<button class="btn" type="submit">Сохранить график</button>' : ''}
+      </form>`);
+    if (!canEdit) return;
+    bind(ctx, root, async (fd, _, current) => {
+      const result = await ctx.request("work/schedule", {
+        user_id: employee.id,
+        weekdays: fd.getAll("weekdays").map(Number),
+        timezone: fd.get("timezone"),
+        work_start: fd.get("work_start"),
+        work_end: fd.get("work_end"),
+        lunch_start: fd.get("lunch_start"),
+        lunch_minutes: Number(fd.get("lunch_minutes")),
+      });
+      if (current()) {
+        root.close();
+        await onSave(result.schedule);
+        ctx.toast("График сохранён");
+      }
+    });
   }
+  window.CRMWork = {scheduleForm};
+
   async function openReport(ctx,id,task,config,reload) {
     let r=id?(await ctx.request(`work/reports/${id}`)).report:null;if(!ctx.current())return;
     let photoItems=[...(r?.photos||[])];
@@ -217,7 +262,8 @@
       const from=toISO(monday+"T00:00",config.timezone),to=toISO(plusDay(monday,count)+"T00:00",config.timezone);
       const result=await ctx.request(`work/tasks?${mode==="trash"?"trash=1":`from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`}${user?"&user_id="+user:""}${status?"&status="+status:""}`);
       if(!ctx.current()||own!==revision)return;
-      ctx.body.innerHTML=`<div class="section-toolbar"><div class="actions">${ctx.can?.("tasks.create")!==false?button(ctx,"Новая задача","new","btn"):""}${ctx.can?.("tasks.edit")!==false?button(ctx,"Мой график","schedule"):""}${button(ctx,"Обновить","refresh")}</div><p class="meta">${ctx.esc(config.timezone)} · «Ждёт отчёта» за ${ctx.esc(config.report_wait_hours)} ч до срока; черновик не считается отправкой.</p></div><div class="filter-bar"><label>Дата<input type="date" data-day value="${selectedDay}"></label><label>Вид<select data-mode>${options(ctx,{day:"День",week:"Неделя",list:"Список на 30 дней",...(ctx.can?.("tasks.delete")!==false?{trash:"Корзина (14 суток)"}:{})},mode)}</select></label><label>Исполнитель<select data-user><option value="">Все доступные</option>${config.members.map(m=>`<option value="${m.id}" ${String(m.id)===user?"selected":""}>${ctx.esc(m.name)}</option>`).join("")}</select></label><label>Состояние<select data-status><option value="">Все</option>${options(ctx,{planned:"В работе",waitreport:"Ждёт отчёта",waitapproval:"Ждёт одобрения",complete:"Выполнена",overdue:"Просрочена"},status)}</select></label></div>${errors}<div data-task-view></div>${result.truncated?"<p class=\"error\">Показаны первые 500 задач. Выберите более короткий период или исполнителя.</p>":""}`;
+      const employee = config.members.find(m => m.id === Number(user || ctx.user.id) && m.can_open_schedule);
+      ctx.body.innerHTML=`<div class="section-toolbar"><div class="actions">${ctx.can?.("tasks.create")!==false?button(ctx,"Новая задача","new","btn"):""}${employee ? button(ctx, employee.id === ctx.user.id ? "Мой график" : "График сотрудника", "schedule") : ""}${button(ctx,"Обновить","refresh")}</div><p class="meta">${ctx.esc(config.timezone)} · «Ждёт отчёта» за ${ctx.esc(config.report_wait_hours)} ч до срока; черновик не считается отправкой.</p></div><div class="filter-bar"><label>Дата<input type="date" data-day value="${selectedDay}"></label><label>Вид<select data-mode>${options(ctx,{day:"День",week:"Неделя",list:"Список на 30 дней",...(ctx.can?.("tasks.delete")!==false?{trash:"Корзина (14 суток)"}:{})},mode)}</select></label><label>Исполнитель<select data-user><option value="">Все доступные</option>${config.members.map(m=>`<option value="${m.id}" ${String(m.id)===user?"selected":""}>${ctx.esc(m.name)}</option>`).join("")}</select></label><label>Состояние<select data-status><option value="">Все</option>${options(ctx,{planned:"В работе",waitreport:"Ждёт отчёта",waitapproval:"Ждёт одобрения",complete:"Выполнена",overdue:"Просрочена"},status)}</select></label></div>${errors}<div data-task-view></div>${result.truncated?"<p class=\"error\">Показаны первые 500 задач. Выберите более короткий период или исполнителя.</p>":""}`;
       const area=ctx.body.querySelector("[data-task-view]");
       const taskCard=t=>`<button type="button" class="record-summary work-task-card" data-task="${t.id}"><strong>${ctx.esc(t.title)}</strong><p>${ctx.esc(dateLabel(t.start_at,config.timezone,true))} · ${ctx.esc(t.status_label)}</p><p class="meta">${t.assignees.map(a=>ctx.esc(a.name)).join(", ")}${t.own_status?" · Мой: "+ctx.esc(t.own_status_label):""}</p></button>`;
       if(mode==="week")area.innerHTML=`<div class="table-scroll"><table><thead><tr>${Array.from({length:7},(_,i)=>`<th>${weekdays[i]} ${ctx.esc(plusDay(monday,i).slice(5))}</th>`).join("")}</tr></thead><tbody><tr>${Array.from({length:7},(_,i)=>`<td class="work-week-cell">${result.tasks.filter(t=>localValue(t.start_at,config.timezone).startsWith(plusDay(monday,i))).map(taskCard).join("")||'<p class="meta">Нет задач</p>'}</td>`).join("")}</tr></tbody></table></div>`;
@@ -225,7 +271,10 @@
       else area.innerHTML=result.tasks.map(taskCard).join("")||'<div class="empty"><p>На выбранный период задач нет.</p></div>';
       area.querySelectorAll("[data-restore-task]").forEach(b=>b.addEventListener("click",()=>safe(ctx,async()=>{const t=result.tasks.find(t=>t.id===Number(b.dataset.restoreTask));await ctx.request(`work/tasks/${t.id}/restore`,{version:t.version});if(ctx.current()){await reload();ctx.toast("Задача восстановлена");}})));
       area.querySelectorAll("[data-task]").forEach(b=>b.addEventListener("click",()=>safe(ctx,()=>openTask(ctx,Number(b.dataset.task),config,reload))));
-      listen(ctx.body,"new",()=>safe(ctx,()=>taskForm(ctx,null,config,reload)));listen(ctx.body,"schedule",()=>safe(ctx,()=>scheduleForm(ctx,config,reload)));listen(ctx.body,"refresh",()=>safe(ctx,reload));
+      listen(ctx.body,"new",()=>safe(ctx,()=>taskForm(ctx,null,config,reload)));listen(ctx.body,"schedule",()=>safe(ctx,()=>scheduleForm(ctx,employee,schedule=>{
+        if (employee.id === ctx.user.id) config.timezone = schedule.timezone;
+        return reload();
+      })));listen(ctx.body,"refresh",()=>safe(ctx,reload));
       for(const [selector,change] of [["[data-day]",v=>selectedDay=v],["[data-mode]",v=>mode=v],["[data-user]",v=>user=v],["[data-status]",v=>status=v]])ctx.body.querySelector(selector).addEventListener("change",e=>{change(e.target.value);safe(ctx,reload);});
     }
     await reload();

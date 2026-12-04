@@ -100,62 +100,221 @@
     const create=ctx.body.querySelector("[data-call-create]");
     formWire(create,async data=>{const file=data.get("audio");if(!file||!file.size)throw new Error("Выберите запись разговора.");const audioId=await uploadAudio(ctx,file,create.querySelector("progress"));if(!ctx.current())return;await ctx.request("content/calls/",{counterparty_id:cpId,audio_id:audioId,title:data.get("title"),phone:data.get("phone"),comment:data.get("comment"),contact_id:data.get("contact_id")?Number(data.get("contact_id")):null,occurred_at:new Date(data.get("occurred_at")).toISOString()});if(ctx.current()){release();await openCalls(ctx,counterparty);}},ctx);
   }
-  features.knowledge=async function(ctx){
-    const esc=ctx.esc;
-    ctx.body.innerHTML=`<div class="stack"><h2>База знаний</h2><form class="toolbar" data-search><label>Поиск по согласованным знаниям<input name="q" maxlength="500"></label><button class="btn" type="submit">Найти</button></form>${can(ctx,"assistant.use")?button("Спросить ИИ по запросу","ask-knowledge"):""}<div data-knowledge-answer aria-live="polite"></div>${errorBox}<div data-knowledge-results></div><div data-knowledge-detail></div>${can(ctx,"knowledge.propose")?button("Предложить информацию","propose-knowledge"):""}<div data-knowledge-editor></div></div>`;
-    const results=ctx.body.querySelector("[data-knowledge-results]"), detail=ctx.body.querySelector("[data-knowledge-detail]"),editor=ctx.body.querySelector("[data-knowledge-editor]");
-    let query="", loadSequence=0, showSequence=0, askSequence=0, askTimer=null;
-    ctx.onCleanup(()=>{if(askTimer)clearTimeout(askTimer);askSequence++;});
-    async function load(){
-      const ownLoad=++loadSequence;
-      const response=await ctx.request(`content/knowledge/?q=${encodeURIComponent(query)}`);if(!ctx.current()||ownLoad!==loadSequence)return;
-      results.innerHTML=`<h3>Согласованные материалы</h3>${response.items.map(item=>`<article class="card"><h4>${esc(item.title)}</h4><p>${esc(item.text.slice(0,400))}</p>${button("Открыть",`knowledge-${item.id}`)}</article>`).join("")||"<p class=hint>Согласованных материалов по запросу нет.</p>"}<h3>Предложения на согласовании</h3>${response.pending.map(item=>`<article class="card"><strong>${esc(item.title)}</strong><p>Ожидает согласия владельца</p>${button("Просмотреть",`pending-${item.id}`)}</article>`).join("")||"<p class=hint>Открытых предложений нет.</p>"}`;
-      for(const item of response.items)wire(results,`knowledge-${item.id}`,()=>show(item.id),ctx);
-      for(const item of response.pending)wire(results,`pending-${item.id}`,()=>show(item.document_id,item.id),ctx);
+  features.knowledge = async function(ctx) {
+    const esc = ctx.esc;
+    const owner = Boolean(ctx.user.owner);
+    const canAsk = can(ctx, "assistant.use");
+    const formats = {text: "Текст", table: "Таблица", docx: "Word"};
+    ctx.body.innerHTML = `
+      <section class="knowledge-workspace">
+        <div class="knowledge-search panel">
+          <div class="knowledge-search-head">
+            ${canAsk ? `<div class="segment" role="group" aria-label="Режим поиска">
+              <button type="button" data-mode="search" aria-pressed="true">По материалам</button>
+              <button type="button" data-mode="ai" aria-pressed="false">Спросить ИИ</button>
+            </div>` : '<strong>Поиск по материалам</strong>'}
+            ${owner ? button("Добавить информацию", "add-knowledge", "btn") : ""}
+          </div>
+          <form data-search class="knowledge-search-form">
+            <label for="knowledge-query" class="sr-only">Поисковый запрос</label>
+            <input id="knowledge-query" name="q" type="search" maxlength="500" placeholder="Название или слова из материала">
+            <button type="submit" class="btn secondary">Найти</button>
+            <p class="error" role="alert"></p>
+          </form>
+        </div>
+        <section class="knowledge-answer panel" data-answer role="status" hidden></section>
+        <div class="knowledge-library" data-library aria-live="polite"></div>
+        <div data-legacy></div>
+        ${errorBox}
+      </section>`;
+    const form = ctx.body.querySelector("[data-search]");
+    const library = ctx.body.querySelector("[data-library]");
+    const legacy = ctx.body.querySelector("[data-legacy]");
+    const answer = ctx.body.querySelector("[data-answer]");
+    let mode = "search", query = "", loadSequence = 0, detailSequence = 0, askSequence = 0, askTimer;
+    function stopAnswer() {
+      askSequence++;
+      clearTimeout(askTimer);
+      answer.hidden = true;
+      answer.replaceChildren();
     }
-    function edit(row){
-      const base=row||{};
-      editor.innerHTML=`<form class="stack" data-knowledge-form><h3>${row?"Предложить изменение":"Новое предложение"}</h3><p class="hint">Публикация и изменение активных знаний требуют отдельного согласия владельца организации.</p><label>Название<input name="title" maxlength="200" required value="${esc(base.title||"")}"></label><label>Формат<select name="format"><option value="text">Текст</option><option value="table">Таблица</option><option value="docx">Word (.docx)</option></select></label><label data-text-label>Текст<textarea name="body" rows="10" maxlength="300000">${esc(base.body||"")}</textarea></label><label data-table-label hidden>Таблица (строки, ячейки через Tab)<textarea name="table" rows="8"></textarea></label><label data-file-label hidden>Word-файл<input name="file" type="file" accept=".docx"></label><p role="alert" class="error"></p><button type="submit" class="btn">Отправить владельцу на согласование</button></form>`;
-      const form=editor.querySelector("form");
-      form.elements.format.addEventListener("change",()=>{for(const [selector,format]of[["[data-text-label]","text"],["[data-table-label]","table"],["[data-file-label]","docx"]])form.querySelector(selector).hidden=form.elements.format.value!==format;});
-      formWire(form,async data=>{const format=data.get("format");let response;if(format==="docx"){if(!data.get("file")?.size)throw new Error("Выберите Word-файл.");const upload=new FormData();upload.append("title",data.get("title"));upload.append("format","docx");upload.append("file",data.get("file"));if(base.document_id)upload.append("document_id",String(base.document_id));response=await ctx.upload("content/knowledge/",upload);}else{const body={title:data.get("title"),format,...(base.document_id?{document_id:base.document_id}:{})};if(format==="table")body.table=String(data.get("table")).trim().split(/\r?\n/).map(line=>line.split("\t"));else body.body=data.get("body");response=await ctx.request("content/knowledge/",body);}if(ctx.current()){editor.replaceChildren();await load();await show(response.revision.document_id,response.revision.id);}},ctx);
+    ctx.onCleanup(stopAnswer);
+
+    async function load() {
+      const sequence = ++loadSequence;
+      const response = await ctx.request(`content/knowledge/?q=${encodeURIComponent(query)}`);
+      if (!ctx.current() || sequence !== loadSequence) return;
+      library.innerHTML = `
+        <h2>${query ? "Результаты поиска" : "Материалы"}</h2>
+        ${response.items.length ? `<div class="knowledge-grid">${response.items.map(item => `
+          <button type="button" class="knowledge-card" data-content="material-${item.id}">
+            <span class="knowledge-format">${esc(formats[item.format] || item.format)}</span>
+            <strong>${esc(item.title)}</strong>
+            <span class="knowledge-excerpt">${esc(item.text.slice(0, 210))}</span>
+            <span class="knowledge-open">Открыть</span>
+          </button>`).join("")}</div>` : `<p class="module-empty">${query ? "Нет материалов по этому запросу." : "В базе пока нет материалов."} ${!query && owner ? "Добавьте текст, таблицу или документ Word." : ""}</p>`}`;
+      for (const item of response.items) wire(library, `material-${item.id}`, () => show(item.id), ctx);
+      legacy.innerHTML = response.pending.length ? `<details class="panel knowledge-legacy"><summary>Предыдущие предложения (${response.pending.length})</summary>
+        <div class="actions">${response.pending.map(item => button(esc(item.title), `pending-${item.id}`)).join("")}</div>
+      </details>` : "";
+      for (const item of response.pending) wire(legacy, `pending-${item.id}`, () => show(item.document_id, item.id), ctx);
     }
-    async function show(id,revision){
-      const ownShow=++showSequence;
-      const response=await ctx.request(`content/knowledge/${id}/${revision?`?revision=${revision}`:""}`);if(!ctx.current()||ownShow!==showSequence)return;
-      const row=response.revision;
-      detail.innerHTML=`<article class="card stack"><h3>${esc(row.title)}</h3><p>${row.status==="pending"?"Ожидает согласия владельца":row.status==="approved"?"Согласовано владельцем":"Отклонено"}</p>${row.table?.length?`<div class="table-wrap"><table><tbody>${row.table.map(line=>`<tr>${line.map(cell=>`<td>${esc(cell)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`:`<pre>${esc(row.body)}</pre>`}${row.source?button("Скачать исходный Word","download-knowledge"):""}${can(ctx,"knowledge.propose")&&row.status==="approved"?button("Предложить изменение","edit-knowledge"):""}<div data-approval></div></article>`;
-      const listing=await ctx.request("content/knowledge/");if(!ctx.current()||ownShow!==showSequence)return;
-      if(row.status==="approved"&&listing.can_approve){const archive=document.createElement("button");archive.type="button";archive.className="btn danger";archive.textContent="В корзину";archive.dataset.content="archive-knowledge";detail.querySelector("[data-approval]").append(archive);wire(detail,"archive-knowledge",async()=>{await ctx.request(`content/knowledge/${id}/archive/`,{});if(ctx.current()){detail.replaceChildren();await load();}},ctx);}
-      if(row.status==="pending"&&listing.can_approve){detail.querySelector("[data-approval]").innerHTML=`<form data-approve-form class="stack"><label>Решение<select name="action"><option value="approve">Согласовать и опубликовать</option><option value="reject">Отклонить</option></select></label><label>Комментарий владельца<textarea name="note" maxlength="10000"></textarea></label><p role="alert" class="error"></p><button type="submit" class="btn">Подтвердить решение</button></form>`;formWire(detail.querySelector("[data-approve-form]"),async data=>{await ctx.request(`content/knowledge/revisions/${row.id}/approve/`,{action:data.get("action"),note:data.get("note")});if(ctx.current()){await load();await show(id,row.id);}},ctx);}
-      wire(detail,"edit-knowledge",()=>edit(row),ctx);
-      if(row.source)wire(detail,"download-knowledge",()=>ctx.download(row.source.download_url,row.source.filename),ctx);
-    }
-    formWire(ctx.body.querySelector("[data-search]"),async data=>{query=data.get("q");await load();},ctx);
-    wire(ctx.body,"ask-knowledge",async()=>{
-      const question=ctx.body.querySelector("[data-search] input").value.trim();
-      if(!question)throw new Error("Введите вопрос в строке поиска.");
-      const ownAsk=++askSequence;if(askTimer)clearTimeout(askTimer);
-      const target=ctx.body.querySelector("[data-knowledge-answer]");
-      target.textContent="Запрос отправляется в Polza.ai…";
-      const queued=await ctx.request("assistant/knowledge/ask",{question});
-      if(!ctx.current()||ownAsk!==askSequence)return;
-      if(queued.status==="unconfigured"||queued.error){target.textContent=queued.error||"Polza.ai не настроен.";return;}
-      target.textContent="ИИ анализирует согласованные знания. Ответ появится после обработки.";
-      async function poll(){
-        try{
-          const result=await ctx.request(`assistant/chats/${queued.chat_id}`);
-          if(!ctx.current()||ownAsk!==askSequence)return;
-          const job=result.jobs?.find(item=>item.id===queued.job_id);
-          const answer=[...(result.items||[])].reverse().find(item=>item.role==="assistant");
-          if(answer){target.innerHTML=`<h3>Ответ ИИ по базе знаний</h3><pre>${esc(answer.content)}</pre>`;return;}
-          if(job&&["failed","unconfigured","cancelled"].includes(job.status)){target.textContent=job.error||"Запрос не выполнен.";return;}
-          askTimer=setTimeout(poll,3000);
-        }catch(error){if(ctx.current()&&ownAsk===askSequence)target.textContent=error.message;}
+
+    function edit(row) {
+      const format = row?.format || "text";
+      const dialog = ctx.modal(row ? "Изменить материал" : "Добавить информацию", `
+        <form class="stack knowledge-editor">
+          <label>Название<input name="title" maxlength="200" required value="${esc(row?.title)}"></label>
+          <label>Формат<select name="format">${Object.entries(formats).map(([key, label]) => `<option value="${key}" ${key === format ? "selected" : ""}>${label}</option>`).join("")}</select></label>
+          <label data-format="text"><span id="knowledge-body-label">Текст</span><textarea name="body" aria-labelledby="knowledge-body-label" rows="9" maxlength="300000">${esc(format === "text" ? row?.body : "")}</textarea></label>
+          <label data-format="table"><span id="knowledge-table-label">Таблица</span><textarea name="table" aria-labelledby="knowledge-table-label" rows="7" placeholder="Вставьте ячейки из таблицы">${esc(row?.table?.map(line => line.join("\t")).join("\n"))}</textarea>
+            <span class="meta">Каждая строка на новой линии, ячейки разделены табуляцией.</span>
+          </label>
+          <label data-format="docx">Документ Word<input name="file" type="file" accept=".docx"><span class="meta">Файл .docx до 8 МиБ.</span></label>
+          <p role="alert" class="error"></p>
+          <button type="submit" class="btn">${row ? "Сохранить изменения" : "Опубликовать"}</button>
+        </form>`);
+      const editor = dialog.querySelector("form");
+      function showFormat() {
+        for (const field of editor.querySelectorAll("[data-format]")) {
+          const selected = field.dataset.format === editor.elements.format.value;
+          field.hidden = !selected;
+          field.querySelector("input,textarea").required = selected;
+        }
       }
-      await poll();
-    },ctx);
-    wire(ctx.body,"propose-knowledge",()=>edit(),ctx);
+      editor.elements.format.addEventListener("change", showFormat);
+      showFormat();
+      formWire(editor, async data => {
+        const format = data.get("format");
+        const payload = {
+          title: data.get("title"),
+          format,
+          ...(row ? {document_id: row.document_id, base_revision_id: row.id} : {}),
+        };
+        let response;
+        if (format === "docx") {
+          const upload = new FormData();
+          for (const [key, value] of Object.entries(payload)) upload.append(key, value);
+          upload.append("file", data.get("file"));
+          response = await ctx.upload("content/knowledge/", upload);
+        } else {
+          if (format === "table") payload.table = data.get("table").trim().split(/\r?\n/).map(line => line.split("\t"));
+          else payload.body = data.get("body");
+          response = await ctx.request("content/knowledge/", payload);
+        }
+        if (!ctx.current() || !editor.isConnected || !dialog.open) return;
+        dialog.close();
+        form.reset();
+        query = "";
+        stopAnswer();
+        await load();
+        ctx.toast(row ? "Изменения сохранены" : "Материал опубликован");
+        await show(response.revision.document_id);
+      }, ctx);
+    }
+
+    async function show(id, revision) {
+      const sequence = ++detailSequence;
+      const response = await ctx.request(`content/knowledge/${id}/${revision ? `?revision=${revision}` : ""}`);
+      if (!ctx.current() || sequence !== detailSequence) return;
+      const row = response.revision;
+      const dialog = ctx.modal(row.title, `
+        <article class="knowledge-material stack">
+          <p class="meta">${esc(formats[row.format])}${row.status === "pending" ? " · Ожидает решения" : ""}</p>
+          ${row.table?.length ? `<div class="table-wrap"><table><tbody>${row.table.map(line =>
+            `<tr>${line.map(cell => `<td>${esc(cell)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>` :
+            `<div class="knowledge-text">${esc(row.body)}</div>`}
+          <div class="actions">
+            ${row.source ? button("Скачать Word", "download") : ""}
+            ${owner && row.status === "approved" ? button("Изменить", "edit") + button("В корзину", "archive") : ""}
+          </div>
+          ${owner && row.status === "pending" ? `<form class="stack"><label>Решение<select name="action">
+            <option value="approve">Опубликовать</option><option value="reject">Отклонить</option>
+            </select></label><p class="error" role="alert"></p><button class="btn" type="submit">Подтвердить</button></form>` : ""}
+          ${errorBox}
+        </article>`);
+      const article = dialog.querySelector("article");
+      wire(article, "edit", () => edit(row), ctx);
+      wire(article, "download", () => ctx.download(row.source.download_url, row.source.filename), ctx);
+      wire(article, "archive", async () => {
+        const confirmation = ctx.modal("Переместить материал в корзину", `
+          <form class="stack"><p>${esc(row.title)}</p><p class="error" role="alert"></p>
+            <button class="btn danger" type="submit">Переместить в корзину</button></form>`);
+        const archive = confirmation.querySelector("form");
+        formWire(archive, async () => {
+          await ctx.request(`content/knowledge/${id}/archive/`, {});
+          if (ctx.current() && archive.isConnected && confirmation.open) {
+            confirmation.close();
+            await load();
+            ctx.toast("Материал перемещён в корзину");
+          }
+        }, ctx);
+      }, ctx);
+      const review = article.querySelector("form");
+      formWire(review, async data => {
+        await ctx.request(`content/knowledge/revisions/${row.id}/approve/`, {action: data.get("action")});
+        if (ctx.current() && review.isConnected && dialog.open) {
+          dialog.close();
+          await load();
+        }
+      }, ctx);
+    }
+
+    async function ask(question) {
+      if (!question) throw new Error("Введите вопрос к базе знаний.");
+      const sequence = ++askSequence;
+      answer.hidden = false;
+      answer.textContent = "Отправляем вопрос…";
+      try {
+        const queued = await ctx.request("assistant/knowledge/ask", {question});
+        if (!ctx.current() || sequence !== askSequence) return;
+        if (queued.status === "unconfigured" || queued.error) {
+          answer.textContent = queued.error || "Polza.ai не настроен. Поиск по материалам доступен.";
+          return;
+        }
+        answer.textContent = "ИИ ищет ответ в материалах организации…";
+        async function poll() {
+          try {
+            const result = await ctx.request(`assistant/chats/${queued.chat_id}`);
+            if (!ctx.current() || sequence !== askSequence) return;
+            const job = result.jobs?.find(item => item.id === queued.job_id);
+            const response = result.items?.findLast(item => item.role === "assistant");
+            if (response) {
+              answer.innerHTML = `<h2>Ответ по базе знаний</h2><p class="wrap">${esc(response.content)}</p>`;
+            } else if (job && ["failed", "unconfigured", "cancelled"].includes(job.status)) {
+              answer.textContent = job.error || "Запрос не выполнен.";
+            } else {
+              askTimer = setTimeout(poll, 3000);
+            }
+          } catch (error) {
+            if (ctx.current() && sequence === askSequence) answer.textContent = error.message;
+          }
+        }
+        await poll();
+      } catch (error) {
+        if (ctx.current() && sequence === askSequence) answer.textContent = error.message;
+      }
+    }
+
+    for (const control of ctx.body.querySelectorAll("[data-mode]")) {
+      control.addEventListener("click", () => {
+        mode = control.dataset.mode;
+        stopAnswer();
+        form.querySelector("[role=alert]").textContent = "";
+        for (const option of ctx.body.querySelectorAll("[data-mode]")) option.setAttribute("aria-pressed", String(option === control));
+        form.elements.q.placeholder = mode === "ai" ? "Например, как оформить заказ?" : "Название или слова из материала";
+        form.querySelector("button").textContent = mode === "ai" ? "Задать вопрос" : "Найти";
+        form.elements.q.focus();
+      });
+    }
+    formWire(form, async data => {
+      stopAnswer();
+      const value = data.get("q").trim();
+      if (mode === "ai") return ask(value);
+      query = value;
+      await load();
+    }, ctx);
+    wire(ctx.body, "add-knowledge", () => edit(), ctx);
     await load();
   };
   window.CRMContent={openContacts,openCalls,uploadAudio};

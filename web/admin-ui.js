@@ -112,7 +112,7 @@
     ctx.body.innerHTML = '<p class="loading" role="status">Загрузка команды…</p>';
     const data = await ctx.request("staff"); if (!ctx.current()) return;
     let tab = "members", query = "";
-    const owner = ctx.user.owner, keys = data.permission_keys || Object.keys(permissionNames);
+    const owner = ctx.user.owner, keys = (data.permission_keys || Object.keys(permissionNames)).filter(key => !["knowledge.propose", "knowledge.approve"].includes(key));
     function allowed(permission,member) {
       if (owner) return true;
       const scope = ctx.permissions[permission];
@@ -143,8 +143,14 @@
       } else {
         const rows = () => {
           const members = data.members.filter(m => (m.name + " " + m.email).toLowerCase().includes(query.toLowerCase()));
-          panel.innerHTML = members.map(m => '<div class="row">' + ctx.avatar(m.name) + '<div class="person"><strong>' + ctx.esc(m.name) + '</strong><small>' + ctx.esc(m.email) + '</small><small>' + ctx.esc(m.position || "Должность не задана") + '</small><small>Руководители: ' + ctx.esc((m.managers || []).map(id => data.members.find(p => p.membership_id === id)?.name || "—").join(", ") || "Не назначены") + '</small></div><div class="staff-tags">' + (m.owner ? '<span class="tag">Владелец</span>' : m.roles.map(id => '<span class="tag">' + ctx.esc(data.roles.find(r => r.id === id)?.name || "Роль") + '</span>').join('')) + '</div>' + (manageable(m) ? ctx.btn("Управлять","member-" + m.id,"secondary") : '') + '</div>').join('') || '<p class="empty">Совпадений нет.</p>';
-          for (const m of members.filter(manageable)) ctx.action(panel,"member-" + m.id,() => memberDialog(m));
+          panel.innerHTML = members.map(m => '<div class="row">' + ctx.avatar(m.name) + '<div class="person"><strong>' + ctx.esc(m.name) + '</strong><small>' + ctx.esc(m.email) + '</small><small>' + ctx.esc(m.position || "Должность не задана") + '</small><small>Руководители: ' + ctx.esc((m.managers || []).map(id => data.members.find(p => p.membership_id === id)?.name || "—").join(", ") || "Не назначены") + '</small></div><div class="staff-tags">' + (m.owner ? '<span class="tag">Владелец</span>' : m.roles.map(id => '<span class="tag">' + ctx.esc(data.roles.find(r => r.id === id)?.name || "Роль") + '</span>').join('')) + '</div>' + '<div class="actions staff-actions">' + (allowed("tasks.view",m) || allowed("tasks.edit",m) ? ctx.btn("График","schedule-" + m.id,"secondary") : '') + (manageable(m) ? ctx.btn("Управлять","member-" + m.id,"secondary") : '') + '</div></div>').join('') || '<p class="empty">Совпадений нет.</p>';
+          for (const m of members) {
+            ctx.action(panel,"member-" + m.id,() => memberDialog(m));
+            ctx.action(panel,"schedule-" + m.id,async () => {
+              try { await window.CRMWork.scheduleForm(ctx,m); }
+              catch (error) { if (ctx.current()) ctx.toast(error.message); }
+            });
+          }
         };
         const search = ctx.body.querySelector('[data-search]'); search.oninput = () => { query = search.value; rows(); }; rows();
       }

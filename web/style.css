@@ -619,7 +619,7 @@ select:focus-visible { outline: 3px solid #518552; outline-offset: 3px; }
 .search-field .icon { position: absolute; left: 14px; top: 13px; width: 18px; height: 18px; color: #8a9790; pointer-events: none; }
 .search-field input:not([type=checkbox]) { padding-left: 42px; border-color: var(--rule); font-size: .875rem; background: #fff; min-height: 45px; border-radius: 8px; }
 .toolbar-buttons { display: flex; align-items: center; gap: 9px; }
-.secondary { border-color: #dce3df; background: #fff; }
+.secondary { border-color: #dce3df; background: #fff; color: var(--ink); }
 .secondary:hover { background: #f0f5f0; }
 .secondary.selected { border-color: #6a8c72; color: #315438; background: #edf4eb; }
 .filter-count, .count-badge { background: #edf2ee; border: 1px solid #e0e8e1; border-radius: 5px; padding: 2px 6px; font-size: .75rem; font-weight: 500; }
@@ -923,18 +923,9 @@ audio { width: min(100%,450px); }
 .work-task-card:hover { border-color: #518552; background: #f2f7ee; }
 .link-btn { text-decoration: underline; text-underline-offset: 3px; }
 .report-photo { display: block; max-width: 100%; max-height: 60svh; object-fit: contain; margin-top: 12px; }
-.ai-layout { display: grid; grid-template-columns: minmax(160px,220px) minmax(0,1fr); gap: 24px; margin-top: 24px; }
-.ai-layout > * { min-width: 0; }
-#ai-chats { border-right: 1px solid var(--rule); padding-right: 14px; }
-#ai-chats p { margin-block: 10px; }
-#ai-main form { display: grid; gap: 14px; margin-block: 18px; }
-#ai-main button:not([class]), #ai-chats button, #body > .actions button:not([class]), #body [data-plan] button:not([class]) { border: 1px solid #bdcabf; border-radius: 7px; padding: 9px 14px; min-height: 40px; background: #fff; text-align: left; }
-#ai-main button[type=submit] { background: var(--ink); color: #fff; border-color: var(--ink); justify-self: start; }
-#ai-chats button { width: 100%; overflow-wrap: anywhere; }
+#body > .actions button:not([class]), #body [data-plan] button:not([class]) { border: 1px solid #bdcabf; border-radius: 7px; padding: 9px 14px; min-height: 40px; background: #fff; text-align: left; }
 .wrap { white-space: pre-wrap; overflow-wrap: anywhere; }
 @media (max-width:760px) {
-  .ai-layout { grid-template-columns: minmax(0,1fr); }
-  #ai-chats { border-right: 0; border-bottom: 1px solid var(--rule); padding: 0 0 12px; }
   .section-toolbar, .toolbar, .filter-bar { align-items: stretch; gap: 12px; }
   .section-toolbar > *, .toolbar > form, .toolbar > input { width: 100%; }
   .card { padding: 14px; }
@@ -942,3 +933,124 @@ audio { width: min(100%,450px); }
 .status-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
 .status-actions > .secondary { min-height: 36px; padding: 8px; font-size: .75rem; }
 @media (max-width:760px) { .status-actions { grid-column: 1 / -1; } }
+
+/* Knowledge library, schedules and the agent workspace. */
+.knowledge-workspace { display: grid; gap: 20px; }
+.knowledge-search { display: grid; gap: 16px; padding: 18px; }
+.knowledge-search-head, .knowledge-search-form, .agent-composer-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.knowledge-search-form input { flex: 1 1 260px; min-width: 0; }
+.knowledge-search-form .error { width: 100%; }
+.knowledge-search-form .error:empty, .knowledge-workspace [data-content-error]:empty { display: none; }
+.segment { display: inline-flex; gap: 3px; padding: 4px; background: #edf2ee; border-radius: 9px; }
+.segment button { border-radius: 6px; padding: 8px 12px; color: #4b5e52; font-size: .86rem; }
+.segment button[aria-pressed=true] { background: #fff; color: #173b33; box-shadow: 0 1px 3px #18382c20; font-weight: 650; }
+.knowledge-library h2 { font-size: 1.15rem; margin-bottom: 12px; }
+.knowledge-grid { display: grid; gap: 14px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); }
+.knowledge-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 18px;
+  background: #fff;
+  border: 1px solid var(--rule);
+  border-radius: 11px;
+  text-align: left;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.knowledge-card:hover { border-color: #74967f; background: #fbfdfa; }
+.knowledge-card strong { line-height: 1.4; }
+.knowledge-format { width: fit-content; color: #345b44; background: #ebf3e9; padding: 4px 8px; border-radius: 5px; font-size: .76rem; font-weight: 600; }
+.knowledge-excerpt { color: #596a62; font-size: .88rem; line-height: 1.5; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+.knowledge-open { margin-top: auto; padding-top: 5px; color: #315a46; font-size: .84rem; font-weight: 650; }
+.knowledge-answer { background: #f0f6ee; border-color: #ccdcca; overflow-wrap: anywhere; }
+.knowledge-answer p, .knowledge-text { line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; }
+.knowledge-material td { padding: .6rem .8rem; border: 1px solid var(--rule); }
+.knowledge-material table { border-collapse: collapse; }
+.knowledge-legacy summary { cursor: pointer; }
+.module-empty { padding: 24px; color: #52635a; background: #fff; border: 1px dashed #cbd9ce; border-radius: 10px; line-height: 1.5; }
+
+.schedule-person { font-weight: 650; }
+.schedule-fields { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 12px; }
+.schedule-form fieldset > label { margin-top: 12px; }
+.schedule-days { display: flex; flex-wrap: wrap; gap: 8px 13px; }
+.schedule-form fieldset:disabled { opacity: .8; }
+.staff-actions { margin-top: 0 !important; flex-wrap: wrap; }
+.staff-actions > button { white-space: nowrap; }
+
+.agent-workspace {
+  display: grid;
+  grid-template-columns: minmax(172px, .7fr) minmax(0, 3fr);
+  min-height: 485px;
+  border: 1px solid var(--rule);
+  border-radius: 14px;
+  background: #fff;
+}
+.agent-sidebar { padding: 16px; background: #f3f6f2; border-right: 1px solid var(--rule); border-radius: 14px 0 0 14px; min-width: 0; }
+.agent-new { width: 100%; justify-content: flex-start; }
+.agent-new span { font-size: 1.2rem; }
+.agent-reports { width: 100%; padding: 10px; margin-top: 10px; border: 1px solid #d6e1d7; border-radius: 7px; background: #fff; font-size: .85rem; text-align: left; }
+.agent-chat-section { margin-top: 19px; }
+.agent-chat-section h2 { color: #50635a; font-size: .8rem; margin-bottom: 8px; }
+#ai-chats { max-height: 48svh; overflow-y: auto; }
+#ai-chats .meta { padding: 8px 0; }
+.agent-chat-link { display: grid; gap: 3px; text-align: left; width: 100%; border-radius: 7px; padding: 8px 10px; overflow-wrap: anywhere; }
+.agent-chat-link span { font-size: .86rem; }
+.agent-chat-link small { color: #5a6b63; font-size: .75rem; }
+.agent-chat-link:hover, .agent-chat-link[aria-current], .agent-reports[aria-pressed=true] { background: #e2eee0; }
+.agent-body, .agent-main { min-width: 0; display: flex; flex-direction: column; }
+.agent-main { flex: 1; }
+.agent-toolbar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; padding: 12px 16px; border-bottom: 1px solid var(--rule); }
+.agent-views { display: flex; flex-wrap: wrap; gap: 4px; }
+.agent-views button { padding: 8px 10px; border-radius: 7px; font-size: .85rem; color: #4c6056; }
+.agent-views button:hover, .agent-views button[aria-pressed=true] { background: #e9f2e7; color: #284835; }
+.agent-views button[aria-pressed=true] { font-weight: 650; }
+.agent-status { position: relative; font-size: .79rem; }
+.agent-status summary { cursor: pointer; min-height: 34px; padding: 7px 8px; color: #4c6056; }
+.agent-dot { display: inline-block; width: 8px; height: 8px; margin-right: 6px; border-radius: 50%; background: #ad7836; }
+.agent-dot.ready { background: #42774f; }
+.agent-status-popover { position: absolute; z-index: 3; right: 0; width: min(260px, 72vw); padding: 12px; display: grid; gap: 8px; background: #fff; border: 1px solid var(--rule); border-radius: 8px; box-shadow: 0 6px 20px #1e3e3320; }
+.agent-empty { display: grid; align-content: center; justify-items: center; flex: 1; min-height: 240px; padding: 26px; gap: 10px; text-align: center; }
+.agent-empty h2 { font-size: clamp(1.35rem,2.4vw,2.1rem); letter-spacing: -.04em; }
+.agent-empty p { max-width: 380px; color: #54675d; line-height: 1.6; }
+.agent-thread-title, .agent-detail, .agent-chat-plans { padding: 16px 20px; }
+.agent-thread-title { border-bottom: 1px solid var(--rule); }
+.agent-thread-title h2 { font-size: 1.04rem; overflow-wrap: anywhere; }
+.agent-history { max-height: 49svh; min-height: 165px; overflow-y: auto; padding: 16px 20px; background: #fbfcfb; }
+.agent-message { width: fit-content; max-width: min(82%, 720px); margin: 0 0 12px; padding: 12px 15px; border: 1px solid var(--rule); border-radius: 11px; background: #fff; line-height: 1.55; }
+.agent-message.from-user { margin-left: auto; background: #e8f2e5; border-color: #d3e2d0; }
+.agent-message header { display: flex; gap: 6px 12px; flex-wrap: wrap; margin-bottom: 5px; font-size: .83rem; }
+.agent-message time { color: #586b60; font-size: .76rem; }
+.agent-jobs { display: grid; gap: 8px; color: #52665a; font-size: .86rem; }
+.agent-jobs > div { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.agent-composer { display: grid; gap: 8px; padding: 14px 18px; border-top: 1px solid var(--rule); margin-top: auto; }
+.agent-composer textarea { min-height: 62px; }
+.agent-composer textarea:disabled { background: #f4f6f4; }
+.agent-composer-actions p { flex: 1 1 140px; color: #53665b; font-size: .82rem; }
+.agent-composer-actions .btn { margin-left: auto; }
+.agent-chat-plans { border-top: 1px solid var(--rule); }
+.agent-detail .card button { justify-self: start; }
+
+@media (max-width: 760px) {
+  .agent-workspace { grid-template-columns: minmax(0,1fr); }
+  .agent-sidebar { border-radius: 14px 14px 0 0; border: 0; border-bottom: 1px solid var(--rule); padding: 12px; }
+  .agent-new, .agent-reports { width: auto; }
+  .agent-reports { margin: 0 0 0 4px; }
+  .agent-chat-section { margin-top: 12px; }
+  #ai-chats { display: flex; gap: 6px; overflow-x: auto; }
+  .agent-chat-link { width: auto; flex: 0 0 min(48%, 170px); background: #fff; }
+  .agent-toolbar, .agent-history, .agent-composer { padding-inline: 12px; }
+  .agent-status-popover { left: 0; right: auto; }
+  .agent-message { max-width: 94%; }
+}
+@media (max-width: 420px) {
+  .knowledge-search-form > .btn { width: 100%; }
+  .schedule-fields { grid-template-columns: minmax(0,1fr); }
+}
