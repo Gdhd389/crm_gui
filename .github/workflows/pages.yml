@@ -19,7 +19,9 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - run: node --check web/app.js && python3 scripts/build.py
+      - run: |
+          for script in web/*.js; do node --check "$script"; done
+          python3 scripts/build.py
         env:
           CRM_AUTH_ORIGIN: ${{ vars.CRM_AUTH_ORIGIN }}
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -28,10 +30,16 @@ jobs:
           path: published
       - name: Update public files
         run: |
-          cp dist/.nojekyll dist/index.html dist/config.js dist/app.js dist/style.css published/
+          cp dist/.nojekyll dist/index.html dist/config.js dist/app.js dist/style.css dist/admin-ui.js dist/work-ui.js dist/content-ui.js dist/assistant-ui.js published/
           git -C published config user.name github-actions
           git -C published config user.email 41898282+github-actions[bot]@users.noreply.github.com
-          git -C published add -- .nojekyll index.html config.js app.js style.css
+          git -C published add -- .nojekyll index.html config.js app.js style.css admin-ui.js work-ui.js content-ui.js assistant-ui.js
+          python3 - <<'PY'
+          import subprocess
+          expected = {b".nojekyll", b"index.html", b"config.js", b"app.js", b"style.css", b"admin-ui.js", b"work-ui.js", b"content-ui.js", b"assistant-ui.js"}
+          tracked = set(filter(None, subprocess.check_output(["git", "-C", "published", "ls-files", "-z"]).split(b"\0")))
+          assert tracked == expected, "Publication tree must contain only the reviewed public asset allowlist"
+          PY
           if ! git -C published diff --cached --quiet; then
             git -C published commit -m "Publish interface from GITHUB_SHA $GITHUB_SHA"
             git -C published push origin HEAD:gh-pages

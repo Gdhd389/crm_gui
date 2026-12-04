@@ -13,7 +13,9 @@ jobs:
         with:
           persist-credentials: false
       - name: Validate JavaScript and session isolation
-        run: node --check web/app.js && node tests/session-state.mjs
+        run: |
+          for script in web/*.js; do node --check "$script"; done
+          node tests/session-state.mjs
       - name: Scan source for secrets
         run: |
           python3 -m venv "$RUNNER_TEMP/security-tools"
@@ -38,7 +40,7 @@ jobs:
         run: |
           python3 - <<'PY'
           from pathlib import Path
-          expected = {"index.html", "app.js", "style.css", "config.js", ".nojekyll"}
+          expected = {"index.html", "app.js", "style.css", "config.js", ".nojekyll", "admin-ui.js", "work-ui.js", "content-ui.js", "assistant-ui.js"}
           actual = {path.name for path in Path("dist").iterdir()}
           assert actual == expected, f"Unexpected public build files: {actual ^ expected}"
           assert not any(path.is_dir() or path.is_symlink() for path in Path("dist").iterdir())

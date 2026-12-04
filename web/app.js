@@ -24,6 +24,7 @@ const titles = {
   assistant: "ИИ-помощник",
   reports: "Отчёты",
   staff: "Управление персоналом",
+  settings: "Настройки организации",
 };
 const esc = (value) =>
   String(value ?? "").replace(
@@ -35,7 +36,8 @@ const esc = (value) =>
   );
 const brand =
   '<div class="brand"><span class="mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>Состав <small>CRM</small></div>';
-const avatar = (name) =>
+const avatar = (name, image = "") =>
+  /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(image) ? '<img class="avatar avatar-image" src="' + esc(image) + '" alt="">' :
   '<span class="avatar" aria-hidden="true">' +
   esc(
     String(name || "Сотрудник")
@@ -72,9 +74,9 @@ const submit = (label) =>
 function action(root, id, fn) {
   root.querySelector('[data-act="' + id + '"]')?.addEventListener("click", fn);
 }
-async function request(path, data) {
-  const epoch = sessionEpoch;
-  const options = { credentials: "include", cache: "no-store" };
+async function request(path, data, signal) {
+  const epoch = sessionEpoch, workspaceAtRequest = workspaceVersion;
+  const options = { credentials: "include", cache: "no-store", signal };
   if (data !== undefined)
     Object.assign(options, {
       method: "POST",
@@ -87,12 +89,29 @@ async function request(path, data) {
   const response = await fetch(api + "/api/" + path, options);
   const body = await response.json().catch(() => ({}));
   if (epoch !== sessionEpoch) throw new Error("Сессия изменилась. Повторите действие.");
+  if (workspaceAtRequest !== workspaceVersion) throw new Error("Раздел изменился. Повторите действие.");
   if (!response.ok) {
     const error = new Error(body.error || "Сервис временно недоступен.");
     error.status = response.status;
+    if (response.status === 401 && session?.user) expireSession();
+    else if (response.status === 403 && session?.user) recheckAccess();
     throw error;
   }
   return body;
+}
+let accessCheckPending = false;
+function expireSession() {
+  installSession({user:null}); app.textContent = "Сессия завершена. Загрузка входа…"; start(false);
+}
+async function recheckAccess() {
+  if (accessCheckPending || !session?.user) return;
+  accessCheckPending = true; const epoch = sessionEpoch, workspaceAtCheck = workspaceVersion;
+  try {
+    const next = await request("state"); if (epoch !== sessionEpoch || workspaceAtCheck !== workspaceVersion) return;
+    if (JSON.stringify([next.user,next.permissions,next.memberships,next.org_settings]) !== JSON.stringify([session.user,session.permissions,session.memberships,session.org_settings])) {
+      installSession(next); if (next.user) await workspace(); else auth("login");
+    }
+  } catch {} finally { accessCheckPending = false; }
 }
 function bindForm(root, fn) {
   const form = root.querySelector("form");
@@ -115,13 +134,14 @@ function bindForm(root, fn) {
   });
 }
 function modal(title, html) {
+  cleanupModal();
   clearImportState();
-  dialog.classList.remove("import-dialog");
+  dialog.classList.remove("import-dialog", "wide-dialog");
   dialog.removeAttribute("aria-busy");
   modalEpoch++;
   dialog.innerHTML =
     '<div class="dialog-head"><h2 id="dialog-title">' +
-    title +
+    esc(title) +
     "</h2>" +
     btn("×", "close", "close") +
     "</div>" +
@@ -129,6 +149,7 @@ function modal(title, html) {
   dialog.querySelector(".close").ariaLabel = "Закрыть";
   action(dialog, "close", () => dialog.close());
   if (!dialog.open) dialog.showModal();
+  return dialog;
 }
 function auth(mode) {
   const ownAuth = ++authEpoch, ownSession = sessionEpoch;
@@ -286,60 +307,6 @@ function auth(mode) {
     else await workspace();
   });
 }
-function profileDialog() {
-  const u = session.user;
-  const context = captureContext();
-  modal(
-    "Мой профиль",
-    '<form method="post" class="stack">' +
-      field(
-        "ФИО",
-        "name",
-        "text",
-        'required maxlength="120" autocomplete="name"',
-      ) +
-      field("Возраст", "age", "number", 'min="1" max="120" step="1"') +
-      field(
-        "Номер телефона",
-        "phone",
-        "tel",
-        'maxlength="32" autocomplete="tel"',
-      ) +
-      '<p class="meta">' +
-      esc(u.email) +
-      "</p>" +
-      submit("Сохранить") +
-      btn("Выйти из аккаунта", "logout", "secondary") +
-      "</form>",
-  );
-  for (const key of ["name", "age", "phone"])
-    dialog.querySelector('[name="' + key + '"]').value = u[key] ?? "";
-  action(dialog, "logout", async () => {
-    const buttons = [...dialog.querySelectorAll("form button")];
-    const error = dialog.querySelector(".error");
-    buttons.forEach(control => { control.disabled = true; });
-    try {
-      await request("logout", {});
-      if (!currentContext(context)) return;
-      installSession({user:null});
-      app.textContent = "Загрузка…";
-      inviteToken = "";
-      dialog.close();
-      await start(false);
-    } catch (err) {
-      if (currentContext(context)) { error.textContent = err.message; buttons.forEach(control => { control.disabled = false; }); }
-    }
-  });
-  bindForm(dialog, async (values) => {
-    await request("profile", values);
-    if (!currentContext(context)) return;
-    const result = await request("state");
-    if (!currentContext(context)) return;
-    installSession(result);
-    dialog.close();
-    await workspace();
-  });
-}
 const iconPaths = {
   dashboard: '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="11" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="18" width="7" height="3" rx="1"/>',
   counterparties: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M22 21v-2a4 4 0 0 0-3-3.9"/><circle cx="9" cy="7" r="4"/><path d="M16 3.1a4 4 0 0 1 0 7.8"/>',
@@ -365,9 +332,78 @@ const cp = {
   selected: new Set(), batch: false, data: null, options: null, request: 0,
 };
 let workspaceVersion = 0;
+let workspaceCleanups = [];
+let modalCleanups = [];
+function cleanupWorkspace() { for (const fn of workspaceCleanups.splice(0)) { try { fn(); } catch {} } }
+function cleanupModal() { for (const fn of modalCleanups.splice(0)) { try { fn(); } catch {} } }
+function can(permission) {
+  if (!api || !session?.user?.org) return false;
+  if (session.user.owner) return true;
+  const grant = session.permissions?.[permission];
+  return ["self","team","org"].includes(grant);
+}
+function featureContext(body, extraCurrent, cleanup = workspaceCleanups) {
+  const context = captureContext();
+  const current = () => currentContext(context, body) && (!extraCurrent || extraCurrent());
+  const requireCurrent = () => { if (!current()) throw new Error("Раздел изменился. Повторите действие."); };
+  const scopedRequest = async (path,data) => {
+    requireCurrent();
+    const controller = new AbortController();
+    const cancel = () => controller.abort(); cleanup.push(cancel);
+    try { const value = await request(path,data,controller.signal); requireCurrent(); return value; }
+    finally { const index = cleanup.indexOf(cancel); if (index >= 0) cleanup.splice(index,1); }
+  };
+  const scopedFile = async (path,options) => {
+    requireCurrent();
+    const controller = new AbortController();
+    const cancel = () => controller.abort(); cleanup.push(cancel);
+    try { const value = await importRequest(path,{...options,signal:controller.signal}); requireCurrent(); return value; }
+    finally { const index = cleanup.indexOf(cancel); if (index >= 0) cleanup.splice(index,1); }
+  };
+  return {body,request:scopedRequest,esc,modal:(title,html) => { requireCurrent(); return modal(title,html); },toast:(message,error) => { if (current()) toast(message,error); },current,user:session.user,permissions:session.permissions || {},state:session,
+    can:permission => current() && can(permission),bindForm,btn,field,action,avatar,changeOrganization:async (path,data) => { requireCurrent(); return changeOrganization(path,data); },
+    logout: async () => { await scopedRequest("logout",{}); if (!current()) return; installSession({user:null}); inviteToken = ""; await start(false); },
+    navigate: key => { if (current()) { section = key; workspace(); } },
+    refresh: () => current() ? workspace() : Promise.resolve(),
+    refreshSession: async () => { const next = await scopedRequest("state"); if (current()) { installSession(next); if (next.user) await workspace(); else await start(false); } },
+    onCleanup: fn => { if (current()) cleanup.push(fn); else fn(); },
+    onModalCleanup: fn => { if (current() && dialog.open) modalCleanups.push(fn); else fn(); },
+    upload: (path,form) => scopedFile(path,{form}),
+    blob: path => scopedFile(path,{blob:true}),
+    mediaURL: path => {
+      requireCurrent();
+      if (typeof path !== "string" || !/^content\/media\/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\/download\/$/i.test(path)) throw new Error("Файл недоступен.");
+      return api + "/api/" + path;
+    },
+    download: async (path,filename) => {
+      const blob = await scopedFile(path,{blob:true});
+      const href = URL.createObjectURL(blob); const link = document.createElement("a");
+      link.href = href; link.download = filename || "crm-export"; document.body.append(link); link.click(); link.remove();
+      const timer = setTimeout(() => URL.revokeObjectURL(href),1000);
+      cleanup.push(() => { clearTimeout(timer); URL.revokeObjectURL(href); });
+    },
+  };
+}
+async function changeOrganization(path,data) {
+  const epoch = sessionEpoch;
+  cleanupWorkspace(); cleanupModal(); clearImportState();
+  workspaceVersion++; modalEpoch++;
+  cp.request++; cp.data = cp.options = cp.dataContext = null; cp.selected.clear(); staff = null;
+  if (dialog.open) dialog.close(); dialog.replaceChildren(); app.textContent = "Обновление организации…";
+  let failure;
+  try { await request(path,data); } catch (err) { failure = err; }
+  if (epoch !== sessionEpoch) return;
+  try {
+    const next = await request("state"); if (epoch !== sessionEpoch) return;
+    installSession(next); if (next.user) await workspace(); else await start(false);
+    if (failure) toast(failure.message,true);
+  } catch (err) { if (epoch === sessionEpoch) app.textContent = "Не удалось загрузить организацию. Обновите страницу."; }
+}
 function captureContext() { return {session:sessionEpoch, workspace:workspaceVersion}; }
 function currentContext(context, body) { return !!context && context.session === sessionEpoch && context.workspace === workspaceVersion && (!body || body.isConnected); }
 function installSession(next) {
+  cleanupWorkspace(); cleanupModal();
+  notificationSignals.clear();
   clearImportState();
   authEpoch++;
   sessionEpoch++;
@@ -399,24 +435,27 @@ function toast(message, error = false) {
   toastTimer = setTimeout(() => { node.hidden = true; }, error ? 8500 : 5000);
 }
 function orgDialog() {
-  modal("Организация", '<div class="stack"><div class="org-choice">' + icon("shield") + '<div><strong>' + esc(session.user.org) + '</strong><p class="meta">Текущая организация</p></div><span class="tag">Активна</span></div><p class="meta">Сейчас один аккаунт состоит в одной организации. Переключение между несколькими организациями появится после согласования правил доступа.</p></div>');
+  if (!api) { toast("Сервер CRM не подключён. Организации доступны в рабочей сессии."); return; }
+  window.CRMAdmin?.organizations(featureContext(app));
 }
 async function workspace() {
+  cleanupWorkspace(); cleanupModal();
+  if (dialog.open) dialog.close();
   clearImportState();
   ++workspaceVersion;
   const preview = !api;
   const u = session.user;
   const context = captureContext();
-  if (!section || !titles[section] || (section === "staff" && !u.owner)) section = "dashboard";
-  const keys = u.org ? Object.keys(titles).filter(k => k !== "staff" || u.owner) : [];
+  if (!section || !titles[section] || (section === "staff" && !can("staff.view")) || (section === "settings" && !can("settings.manage"))) section = "dashboard";
+  const keys = u.org ? Object.keys(titles).filter(k => (k !== "staff" || preview || can("staff.view")) && (k !== "settings" || preview || can("settings.manage"))) : [];
   app.innerHTML = '<div class="shell"><aside class="sidebar">' +
     '<div class="sidebar-top">' + brand + btn(icon("menu"), "menu", "icon-button mobile-menu") + '</div>' +
-    '<button class="org" data-act="org" ' + (!u.org ? 'disabled' : '') + '><span class="org-emblem" aria-hidden="true">' + esc((u.org || "С")[0].toUpperCase()) + '</span><span><small>Организация</small><strong>' + esc(u.org || "Без организации") + '</strong></span>' + icon("chevron") + '</button>' +
+    '<button class="org" data-act="org" ' + '' + '><span class="org-emblem" aria-hidden="true">' + esc((u.org || "С")[0].toUpperCase()) + '</span><span><small>Организация</small><strong>' + esc(u.org || "Без организации") + '</strong></span>' + icon("chevron") + '</button>' +
     '<span class="nav-label">Рабочее пространство</span><nav class="nav" aria-label="Разделы CRM">' +
     keys.map(k => '<button data-section="' + k + '" ' + (section === k ? 'class="active" aria-current="page"' : '') + '>' + icon(k) + '<span>' + titles[k] + '</span></button>').join("") + '</nav>' +
-    '<div class="sidebar-bottom"><div class="connection"><span class="connection-dot"></span>' + (preview ? 'Предпросмотр' : 'Рабочая сессия') + '</div><button class="account" data-act="profile" title="Мой профиль">' + avatar(u.name) + '<span><strong>' + esc(u.name) + '</strong><small>' + (u.owner ? 'Владелец организации' : 'Сотрудник') + '</small></span></button></div></aside>' +
+    '<div class="sidebar-bottom"><div class="connection"><span class="connection-dot"></span>' + (preview ? 'Предпросмотр' : 'Рабочая сессия') + '</div><button class="account" data-act="profile" title="Мой профиль">' + avatar(u.name,u.avatar) + '<span><strong>' + esc(u.name) + '</strong><small>' + esc(u.owner ? 'Владелец организации' : u.position || 'Сотрудник') + '</small></span></button></div></aside>' +
     '<div class="content"><header class="top"><span>Рабочее пространство <span class="breadcrumb-sep">/</span> <strong>' + esc(titles[section]) + '</strong></span><span class="top-date">' + esc(new Intl.DateTimeFormat("ru", {day:"numeric", month:"long", year:"numeric"}).format(new Date())) + '</span></header>' +
-    '<main class="main"><div class="heading"><div><p class="eyebrow">' + (section === "counterparties" ? 'БАЗА КЛИЕНТОВ' : 'СОСТАВ · CRM') + '</p><h1>' + esc(u.org ? titles[section] : "Мой аккаунт") + '</h1><p class="heading-description">' + esc({dashboard:"Всё, что нужно для работы вашей команды.",counterparties:"Контакты, статусы и ответственные в одном месте.",knowledge:"Общие знания и ответы с опорой на документы.",tasks:"Планирование рабочего дня и задач команды.",map:"Визиты и маршруты сотрудников.",assistant:"Помощь в планировании и анализе работы.",reports:"Результаты работы и обратная связь.",staff:"Сотрудники и роли вашей организации."}[section]) + '</p></div><div class="heading-actions">' + (section === "staff" && u.owner && !preview ? btn(icon("plus") + "Пригласить сотрудника", "invite") : '') + '</div></div><div id="body"></div></main></div></div>';
+    '<main class="main"><div class="heading"><div><p class="eyebrow">' + (section === "counterparties" ? 'БАЗА КЛИЕНТОВ' : 'СОСТАВ · CRM') + '</p><h1>' + esc(u.org ? titles[section] : "Мой аккаунт") + '</h1><p class="heading-description">' + esc({dashboard:"Всё, что нужно для работы вашей команды.",counterparties:"Контакты, статусы и ответственные в одном месте.",knowledge:"Общие знания и ответы с опорой на документы.",tasks:"Планирование рабочего дня и задач команды.",map:"Визиты и маршруты сотрудников.",assistant:"Помощь в планировании и анализе работы.",reports:"Результаты работы и обратная связь.",staff:"Сотрудники, права и подчинение в организации.",settings:"График работы, напоминания и политика действий ИИ."}[section]) + '</p></div><div class="heading-actions">' + (section === "staff" && u.owner && !preview ? btn(icon("plus") + "Пригласить сотрудника", "invite") : '') + '</div></div><div id="body"></div></main></div></div>';
   app.querySelector('[data-act="menu"]').setAttribute("aria-label", "Открыть меню разделов");
   app.querySelector('[data-act="menu"]').setAttribute("aria-expanded", "false");
   action(app, "menu", e => {
@@ -429,19 +468,31 @@ async function workspace() {
   if (preview) {
     action(app, "profile", () => toast("Это предпросмотр. Для работы с аккаунтом подключите защищённый сервер."));
     body.insertAdjacentHTML("beforebegin", '<div class="preview-notice">' + icon("shield") + '<p><strong>Предпросмотр интерфейса</strong><span>Сервер CRM не подключён. Клиентские данные здесь не хранятся.</span></p></div>');
-  } else action(app, "profile", profileDialog);
-  action(app, "invite", inviteDialog);
-  if (!u.org) { body.innerHTML = '<section class="panel empty-state"><h2>Присоединитесь к команде</h2><p>Откройте приглашение организации и войдите с этим аккаунтом.</p></section>'; return; }
+  } else action(app, "profile", () => window.CRMAdmin ? window.CRMAdmin.profile(featureContext(body)) : toast("Модуль профиля не загрузился. Обновите страницу.",true));
+  action(app, "invite", () => window.CRMAdmin ? window.CRMAdmin.invite(featureContext(body)) : toast("Модуль управления не загрузился. Обновите страницу.",true));
+  if (!preview) {
+    const accessTimer = setInterval(recheckAccess,30000);
+    const check = () => { if (currentContext(context,body)) recheckAccess(); };
+    window.addEventListener?.("focus",check);
+    workspaceCleanups.push(() => { clearInterval(accessTimer); window.removeEventListener?.("focus",check); });
+    if (u.org) startNotifications(featureContext(body));
+  }
+  if (!u.org) { body.innerHTML = '<section class="panel empty-state"><h2>Присоединитесь к команде</h2><p>Создайте организацию или примите приглашение.</p>' + btn("Организации", "join-org") + '</section>'; action(body,"join-org",orgDialog); return; }
   if (section === "counterparties") {
     await renderCounterparties(body, preview);
   } else if (section === "dashboard") {
     renderDashboard(body);
-  } else if (section === "staff" && u.owner) {
-    if (preview) { body.innerHTML = '<section class="panel empty-state">' + icon("staff") + '<h2>Ваша команда — в одном пространстве</h2><p>После подключения сервера здесь появятся сотрудники, приглашения и роли организации.</p></section>'; return; }
-    body.innerHTML = '<p class="loading" role="status">Загрузка сотрудников…</p>';
-    try { const result = await request("staff"); if (currentContext(context, body)) { staff = result; renderStaff(body); } }
-    catch (err) { if (body.isConnected) renderError(body, err.message, () => workspace()); }
-  } else renderUpcoming(body, section);
+  } else if (section === "staff" || section === "settings") {
+    if (preview) { renderDisconnected(body); return; }
+    const render = window.CRMAdmin?.[section];
+    if (!render) { renderError(body,"Модуль управления не загрузился. Обновите страницу.",() => workspace()); return; }
+    try { await render(featureContext(body)); } catch (err) { if (currentContext(context,body)) renderError(body,err.message,() => workspace()); }
+  } else if (preview) renderDisconnected(body);
+  else {
+    const render = window.CRMFeatures?.[section];
+    if (!render) { renderError(body,"Модуль раздела не загрузился. Обновите страницу.",() => workspace()); return; }
+    try { await render(featureContext(body)); } catch (err) { if (currentContext(context,body)) renderError(body,err.message,() => workspace()); }
+  }
 }
 function renderError(body, message, retry) {
   body.innerHTML = '<div class="panel empty-state"><h2>Не удалось загрузить данные</h2><p role="alert">' + esc(message) + '</p>' + btn("Повторить", "retry", "secondary") + '</div>';
@@ -450,16 +501,8 @@ function renderError(body, message, retry) {
 function renderDashboard(body) {
   body.innerHTML = '<section class="panel empty-state"><h2>Пока пусто</h2><p>Содержимое дашборда появится позже.</p></section>';
 }
-function renderUpcoming(body, key) {
-  const descriptions = {
-    knowledge: ["Ответы, которые опираются на ваши знания", "Здесь будут документы организации, поиск и ответы ИИ со ссылками на источники.", ["Текст, таблицы и документы Word", "Права доступа к материалам", "Проверяемые источники ответов"]],
-    tasks: ["Один план на весь рабочий день", "Здесь появятся календарь на день и неделю, список задач и напоминания.", ["Своё расписание и задачи команды", "Задачи руководителя с отдельными правами", "Напоминание за 30 минут"]],
-    map: ["Продуманные маршруты для визитов", "Здесь будут маршруты по датам, точки обхода и переход в Яндекс Карты.", ["План визитов на выбранный день", "Учёт времени и размеров точек", "Согласование изменений нагрузки"]],
-    assistant: ["Что делаем сегодня?", "ИИ-помощник будет помогать с планированием задач, маршрутами и анализом отчётов.", ["История диалогов", "Отдельный чат с отчётами", "Действия в пределах полномочий сотрудника"]],
-    reports: ["Результаты работы — в понятном виде", "Здесь сотрудники смогут отправлять отчёты, а руководители — просматривать результаты команды.", ["Текст и расшифровка голосовых", "Фото по требованиям задачи", "Обратная связь руководителя"]],
-  };
-  const [title, description, features] = descriptions[key];
-  body.innerHTML = '<section class="panel upcoming"><span class="feature-icon">' + icon(key) + '</span><span class="stage-label">В разработке</span><h2>' + title + '</h2><p>' + description + '</p><div class="feature-list">' + features.map(f => '<div><span class="feature-check" aria-hidden="true">·</span>' + f + '</div>').join("") + '</div><div class="upcoming-note">Правила работы этого раздела уточняются. Данные и действия здесь пока недоступны.</div></section>';
+function renderDisconnected(body) {
+  body.innerHTML = '<section class="panel empty-state"><h2>Сервер CRM не подключён</h2><p>Это статический предпросмотр. Для работы с данными, задачами и отчётами откройте CRM на адресе защищённого сервера.</p></section>';
 }
 function cpQuery() {
   const params = new URLSearchParams({page:String(cp.page),page_size:"50"});
@@ -471,6 +514,8 @@ function selectOptions(items, value, empty = "Не назначен") {
 }
 function statusLabel(status) { return cp.options?.statuses.find(s => s.key === status)?.label || (status ? status : "Не задан"); }
 function statusClass(status) { return ["new","refused","interested","competitor","client"].includes(status) ? status : "unset"; }
+function cpCan(action) { return !!(api && (cp.options?.["can_" + action] ?? cp.options?.can_manage)); }
+function cpRowCan(item, action) { return !!(item["can_" + action] ?? cpCan(action)); }
 async function renderCounterparties(body, preview) {
   const context = captureContext();
   cp.request++;
@@ -483,15 +528,25 @@ async function renderCounterparties(body, preview) {
     catch (err) { if (currentContext(context, body)) renderError(body, err.message, () => renderCounterparties(body, false)); return; }
   }
   if (!currentContext(context, body)) return;
-  const manage = cp.options.can_manage && !preview;
+  const manage = cpCan("edit") && !preview;
+  const batchAllowed = !preview && (manage || cpCan("delete"));
   const heading = app.querySelector(".heading-actions");
-  if (manage) { heading.innerHTML = btn("Импорт", "import-counterparties", "secondary") + btn(icon("plus") + "Добавить контрагента", "create-counterparty"); action(heading, "create-counterparty", () => counterpartyDialog(null, body)); action(heading, "import-counterparties", () => importDialog(body)); }
-  body.innerHTML = '<div class="counterparty-toolbar"><div class="search-field">' + icon("search") + '<input type="search" id="cp-search" aria-label="Поиск контрагентов по названию" placeholder="Поиск по названию" maxlength="200"></div><div class="toolbar-buttons">' + btn(icon("filter") + 'Фильтры <span class="filter-count" hidden></span>', "filters", "secondary") + (manage ? btn("Массовые действия", "batch", "secondary") : '') + '</div></div>' +
+  heading.innerHTML = (cpCan("export") ? btn("Экспорт CSV","export-counterparties","secondary") : "") + (cpCan("delete") ? btn("Корзина","trash-counterparties","secondary") : "") + (cpCan("import") ? btn("Импорт", "import-counterparties", "secondary") : "") + (cpCan("create") ? btn(icon("plus") + "Добавить контрагента", "create-counterparty") : "");
+  action(heading, "create-counterparty", () => counterpartyDialog(null, body));
+  action(heading, "import-counterparties", () => importDialog(body));
+  action(heading, "trash-counterparties", () => trashDialog(body));
+  action(heading, "export-counterparties", async e => {
+    e.currentTarget.disabled = true;
+    try { await featureContext(body).download("counterparties/export","crm-counterparties.csv"); if (currentContext(context,body)) toast("Экспорт получен с сервера"); }
+    catch (err) { if (currentContext(context,body)) toast(err.message,true); } finally { if (currentContext(context,body)) e.currentTarget.disabled = false; }
+  });
+  body.innerHTML = '<div class="counterparty-toolbar"><div class="search-field">' + icon("search") + '<input type="search" id="cp-search" aria-label="Поиск контрагентов по названию или адресу" placeholder="Поиск по названию или адресу" maxlength="200"></div><div class="toolbar-buttons">' + btn(icon("filter") + 'Фильтры <span class="filter-count" hidden></span>', "filters", "secondary") + (batchAllowed ? btn("Массовые действия", "batch", "secondary") : '') + '</div></div>' +
     '<div class="filter-panel" hidden><label>Статус<select data-filter="status">' + selectOptions(cp.options.statuses.map(s => ({...s, key:s.key === "" ? "unassigned" : s.key})), cp.status, "Все статусы") + '</select></label><label>Город<select data-filter="city">' + selectOptions(cp.options.cities, cp.city, "Все города") + '</select></label><label>Ответственный<select data-filter="assignee">' + selectOptions(cp.options.assignees, cp.assignee, "Все сотрудники") + '</select></label>' + btn("Сбросить", "reset-filters", "text-button") + '</div>' +
-    '<div class="bulk-bar" hidden><strong data-selected-count></strong><div class="actions">' + btn("Изменить статус", "bulk-status", "secondary") + btn("Изменить город", "bulk-city", "secondary") + btn("Назначить ответственного", "bulk-assignee", "secondary") + btn("В архив", "bulk-archive", "text-danger") + '</div></div><div class="table-card"><div class="table-caption"><span><strong>Все контрагенты</strong> <span id="cp-total" class="count-badge">…</span></span><span class="table-tip">' + (manage ? 'Редактируйте поля прямо в таблице' : 'Доступные вам записи') + '</span></div><div class="table-area" aria-live="polite"></div><div class="table-footer"></div></div>';
+    '<div class="bulk-bar" hidden><strong data-selected-count></strong><div class="actions">' + (manage ? btn("Изменить статус", "bulk-status", "secondary") + btn("Изменить город", "bulk-city", "secondary") : "") + (manage && cpCan("assign") ? btn("Назначить ответственного", "bulk-assignee", "secondary") : "") + (cpCan("delete") ? btn("В корзину", "bulk-archive", "text-danger") : "") + '</div></div><div class="table-card"><div class="table-caption"><span><strong>Все контрагенты</strong> <span id="cp-total" class="count-badge">…</span></span><span class="table-tip">' + (manage ? 'Редактируйте поля прямо в таблице' : 'Доступные вам записи') + '</span></div><div class="table-area" aria-live="polite"></div><div class="table-footer"></div></div>';
   const searchInput = body.querySelector("#cp-search");
   searchInput.value = cp.q;
   let debounce;
+  workspaceCleanups.push(() => clearTimeout(debounce));
   searchInput.oninput = () => { clearTimeout(debounce); cp.q = searchInput.value; debounce = setTimeout(() => { if (!currentContext(context, body)) return; cp.page = 1; cp.selected.clear(); loadCounterpartyRows(body, preview); }, 300); };
   action(body, "filters", e => {
     const panel = body.querySelector(".filter-panel"); panel.hidden = !panel.hidden;
@@ -535,22 +590,24 @@ async function loadCounterpartyRows(body, preview = false) {
 function renderCounterpartyRows(body, preview = false) {
   if (!cp.data || !currentContext(cp.dataContext, body)) return;
   const context = captureContext();
-  const manage = cp.options.can_manage && !preview;
+  const manage = cpCan("edit") && !preview;
+  const removable = cpCan("delete") && !preview;
   const items = cp.data.items;
   const table = body.querySelector(".table-area");
   body.querySelector("#cp-total").textContent = String(cp.data.total);
-  const col = cp.batch && manage;
-  table.innerHTML = '<div class="table-scroll"><table class="counterparty-table"><thead><tr>' + (col ? '<th class="check-cell"><input type="checkbox" id="select-page" aria-label="Выбрать всех контрагентов на странице"></th>' : '') + '<th class="name-col">Название</th><th>Номер телефона</th><th>Статус</th><th>Город</th><th>Ответственный</th>' + (manage ? '<th class="row-actions"><span class="sr-only">Действия</span></th>' : '') + '</tr></thead><tbody>' + items.map(item => {
-    const controls = manage ? 'data-record="' + item.id + '" ' : '';
-    const name = manage ? '<input class="cell-input cell-name" aria-label="Название контрагента" data-field="name" ' + controls + 'value="' + esc(item.name) + '" maxlength="200" required>' : '<button class="record-name" data-detail="' + item.id + '">' + esc(item.name) + '</button>';
-    const phone = manage ? '<input class="cell-input" type="tel" aria-label="Номер телефона" data-field="phone" ' + controls + 'value="' + esc(item.phone) + '" maxlength="32" placeholder="Не указан">' : esc(item.phone || "—");
-    const status = manage ? '<select class="cell-select status-select status-' + statusClass(item.status) + '" aria-label="Статус" data-field="status" ' + controls + '>' + cp.options.statuses.map(s => '<option value="' + esc(s.key) + '" ' + (s.key === item.status ? 'selected' : '') + '>' + esc(s.label) + '</option>').join("") + '</select>' : '<span class="status-tag status-' + statusClass(item.status) + '">' + esc(statusLabel(item.status)) + '</span>';
-    const city = manage ? '<input class="cell-input city-input" aria-label="Город" data-field="city" ' + controls + 'value="' + esc(item.city) + '" maxlength="120" placeholder="Не указан">' : esc(item.city || "—");
-    const assignee = manage ? '<select class="cell-select assignee-select" aria-label="Ответственный" data-field="assignee_id" ' + controls + '>' + selectOptions(cp.options.assignees,item.assignee_id) + '</select>' : esc(item.assignee_name || "Не назначен");
-    return '<tr data-row="' + item.id + '" ' + (cp.selected.has(item.id) ? 'class="row-selected"' : '') + '>' + (col ? '<td class="check-cell"><input type="checkbox" data-select="' + item.id + '" aria-label="Выбрать ' + esc(item.name) + '" ' + (cp.selected.has(item.id) ? 'checked' : '') + '></td>' : '') + '<td><div class="name-cell">' + name + (manage ? '<button class="icon-button open-record" data-detail="' + item.id + '" aria-label="Открыть карточку ' + esc(item.name) + '">' + icon("open") + '</button>' : '') + '</div><span class="record-address">' + esc(item.address || "Адрес не указан") + '</span>' + (item.network ? '<span class="network-badge">Сеть: ' + esc(item.network.name) + '</span>' : '') + '</td><td>' + phone + '</td><td>' + status + '</td><td>' + city + '</td><td>' + assignee + '</td>' + (manage ? '<td class="row-actions"><button class="icon-button archive-record" data-archive="' + item.id + '" aria-label="Переместить в архив ' + esc(item.name) + '">' + icon("archive") + '</button></td>' : '') + '</tr>';
-  }).join("") + '</tbody></table></div>' + (!items.length ? '<div class="table-empty">' + icon("counterparties") + '<h2>' + (cp.q || cp.status || cp.city || cp.assignee ? "Ничего не найдено" : "Начните с первого контрагента") + '</h2><p>' + (preview ? "Подключите сервер, чтобы создавать и редактировать клиентскую базу." : cp.q || cp.status || cp.city || cp.assignee ? "Попробуйте изменить поисковый запрос или сбросить фильтры." : manage ? "Добавьте компанию и назначьте сотрудника, который будет с ней работать." : "Здесь появятся контрагенты, которых назначит вам руководитель.") + '</p>' + (manage && !cp.q && !cp.status && !cp.city && !cp.assignee ? btn(icon("plus") + "Добавить контрагента", "first-counterparty") : '') + '</div>' : '');
+  const col = cp.batch && (manage || removable);
+  table.innerHTML = '<div class="table-scroll"><table class="counterparty-table"><thead><tr>' + (col ? '<th class="check-cell"><input type="checkbox" id="select-page" aria-label="Выбрать всех контрагентов на странице"></th>' : '') + '<th class="name-col">Название</th><th>Номер телефона</th><th>Статус</th><th>Город</th><th>Ответственный</th>' + (removable ? '<th class="row-actions"><span class="sr-only">Удаление</span></th>' : '') + '</tr></thead><tbody>' + items.map(item => {
+    const edit = manage && cpRowCan(item,"edit"), assign = edit && cpRowCan(item,"assign");
+    const controls = edit ? 'data-record="' + item.id + '" ' : '';
+    const name = edit ? '<input class="cell-input cell-name" aria-label="Название контрагента" data-field="name" ' + controls + 'value="' + esc(item.name) + '" maxlength="200" required>' : '<button class="record-name" data-detail="' + item.id + '">' + esc(item.name) + '</button>';
+    const phone = edit ? '<input class="cell-input" type="tel" aria-label="Номер телефона" data-field="phone" ' + controls + 'value="' + esc(item.phone) + '" maxlength="32" placeholder="Не указан">' : esc(item.phone || "—");
+    const status = edit ? '<select class="cell-select status-select status-' + statusClass(item.status) + '" aria-label="Статус" data-field="status" ' + controls + '>' + cp.options.statuses.map(s => '<option value="' + esc(s.key) + '" ' + (s.key === item.status ? 'selected' : '') + '>' + esc(s.label) + '</option>').join("") + '</select>' : '<span class="status-tag status-' + statusClass(item.status) + '">' + esc(statusLabel(item.status)) + '</span>';
+    const city = edit ? '<input class="cell-input city-input" aria-label="Город" data-field="city" ' + controls + 'value="' + esc(item.city) + '" maxlength="120" placeholder="Не указан">' : esc(item.city || "—");
+    const assignee = assign ? '<select class="cell-select assignee-select" aria-label="Ответственный" data-field="assignee_id" ' + controls + '>' + selectOptions(cp.options.assignees,item.assignee_id) + '</select>' : esc(item.assignee_name || "Не назначен");
+    return '<tr data-row="' + item.id + '" ' + (cp.selected.has(item.id) ? 'class="row-selected"' : '') + '>' + (col ? '<td class="check-cell"><input type="checkbox" data-select="' + item.id + '" aria-label="Выбрать ' + esc(item.name) + '" ' + (cp.selected.has(item.id) ? 'checked' : '') + '></td>' : '') + '<td><div class="name-cell">' + name + (edit ? '<button class="icon-button open-record" data-detail="' + item.id + '" aria-label="Открыть карточку ' + esc(item.name) + '">' + icon("open") + '</button>' : '') + '</div><span class="record-address">' + esc(item.address || "Адрес не указан") + '</span>' + (item.network ? '<span class="network-badge">Сеть: ' + esc(item.network.name) + '</span>' : '') + '</td><td>' + phone + '</td><td>' + status + '</td><td>' + city + '</td><td>' + assignee + '</td>' + (removable ? '<td class="row-actions">' + (cpRowCan(item,"delete") ? '<button class="icon-button archive-record" data-archive="' + item.id + '" aria-label="Переместить в корзину ' + esc(item.name) + '">' + icon("archive") + '</button>' : '') + '</td>' : '') + '</tr>';
+  }).join("") + '</tbody></table></div>' + (!items.length ? '<div class="table-empty">' + icon("counterparties") + '<h2>' + (cp.q || cp.status || cp.city || cp.assignee ? "Ничего не найдено" : "Начните с первого контрагента") + '</h2><p>' + (preview ? "Подключите сервер, чтобы создавать и редактировать клиентскую базу." : cp.q || cp.status || cp.city || cp.assignee ? "Попробуйте изменить поисковый запрос или сбросить фильтры." : cpCan("create") ? "Добавьте компанию и назначьте сотрудника, который будет с ней работать." : "Здесь появятся контрагенты, которых назначит вам руководитель.") + '</p>' + (cpCan("create") && !cp.q && !cp.status && !cp.city && !cp.assignee ? btn(icon("plus") + "Добавить контрагента", "first-counterparty") : '') + '</div>' : '');
   action(table, "first-counterparty", () => counterpartyDialog(null, body));
-  if (manage) table.querySelectorAll("[data-row]").forEach(row => row.oncontextmenu = e => { e.preventDefault(); archiveDialog([Number(row.dataset.row)], body); });
+  if (removable) table.querySelectorAll("[data-row]").forEach(row => row.oncontextmenu = e => { const item = items.find(i => i.id === Number(row.dataset.row)); if (item && cpRowCan(item,"delete")) { e.preventDefault(); archiveDialog([item.id], body); } });
   table.querySelectorAll("[data-detail]").forEach(b => b.onclick = () => openCounterparty(Number(b.dataset.detail), body));
   table.querySelectorAll("[data-archive]").forEach(b => b.onclick = () => archiveDialog([Number(b.dataset.archive)], body));
   table.querySelectorAll("[data-field]").forEach(control => {
@@ -593,20 +650,25 @@ function renderCounterpartyRows(body, preview = false) {
 function updateSelection(body) {
   const bar = body.querySelector(".bulk-bar"); bar.hidden = !cp.selected.size;
   body.querySelector("[data-selected-count]").textContent = "Выбрано: " + cp.selected.size;
+  for (const key of ["status","city","assignee","archive"]) {
+    const button = body.querySelector('[data-act="bulk-' + key + '"]');
+    if (button) { const permission = key === "archive" ? "delete" : key === "assignee" ? "assign" : "edit"; button.disabled = !cp.selected.size || cp.data.items.some(i => cp.selected.has(i.id) && !cpRowCan(i,permission)); }
+  }
   const all = body.querySelector("#select-page");
   if (all) { const count = cp.data.items.filter(i => cp.selected.has(i.id)).length; all.checked = !!cp.data.items.length && count === cp.data.items.length; all.indeterminate = count > 0 && count < cp.data.items.length; }
 }
 function counterpartyForm(item) {
-  return '<form method="post" class="stack counterparty-form">' + field("Название *", "name", "text", 'required maxlength="200" autocomplete="organization"') + '<div class="form-grid">' + field("Телефон", "phone", "tel", 'maxlength="32" placeholder="+7 999 123-45-67" autocomplete="tel"') + field("Город", "city", "text", 'maxlength="120" autocomplete="address-level2"') + '</div>' + field("Адрес", "address", "text", 'maxlength="500" autocomplete="street-address"') + field("Сайт", "website", "url", 'maxlength="500" placeholder="https://example.com"') + '<div class="form-grid"><label>Статус<select name="status">' + cp.options.statuses.map(s => '<option value="' + esc(s.key) + '" ' + (s.key === (item?.status ?? "new") ? 'selected' : '') + '>' + esc(s.label) + '</option>').join("") + '</select></label><label>Ответственный<select name="assignee_id">' + selectOptions(cp.options.assignees,item?.assignee_id) + '</select></label></div><p class="meta">Телефон укажите с кодом страны: + и от 8 до 15 цифр. Пробелы, скобки и дефисы допустимы.</p>' + submit(item ? "Сохранить изменения" : "Добавить контрагента") + '</form>';
+  return '<form method="post" class="stack counterparty-form">' + field("Название *", "name", "text", 'required maxlength="200" autocomplete="organization"') + '<div class="form-grid">' + field("Телефон", "phone", "tel", 'maxlength="32" placeholder="+7 999 123-45-67" autocomplete="tel"') + field("Город", "city", "text", 'maxlength="120" autocomplete="address-level2"') + '</div>' + field("Адрес", "address", "text", 'maxlength="500" autocomplete="street-address"') + field("Сайт", "website", "url", 'maxlength="500" placeholder="https://example.com"') + '<div class="form-grid"><label>Статус<select name="status">' + cp.options.statuses.map(s => '<option value="' + esc(s.key) + '" ' + (s.key === (item?.status ?? "new") ? 'selected' : '') + '>' + esc(s.label) + '</option>').join("") + '</select></label><label>Ответственный<select name="assignee_id" ' + ((item ? cpRowCan(item,"assign") : cpCan("assign")) ? '' : 'disabled') + '>' + selectOptions(cp.options.assignees,item?.assignee_id) + '</select></label></div><p class="meta">Телефон укажите с кодом страны: + и от 8 до 15 цифр. Пробелы, скобки и дефисы допустимы.</p>' + submit(item ? "Сохранить изменения" : "Добавить контрагента") + '</form>';
 }
 function counterpartyDialog(item, body) {
   const context = captureContext();
-  dialog.classList.add("wide-dialog");
   modal(item ? "Редактирование контрагента" : "Новый контрагент",counterpartyForm(item));
+  dialog.classList.add("wide-dialog");
   const ownModal = modalEpoch;
   for (const key of ["name","phone","city","address","website","status"]) if (item) dialog.querySelector('[name="' + key + '"]').value = item[key] ?? "";
   bindForm(dialog, async values => {
-    values.assignee_id = values.assignee_id ? Number(values.assignee_id) : null;
+    if (item ? cpRowCan(item,"assign") : cpCan("assign")) values.assignee_id = values.assignee_id ? Number(values.assignee_id) : null;
+    else delete values.assignee_id;
     if (item) values.version = item.version;
     await request(item ? "counterparties/" + item.id + "/update" : "counterparties/create", values);
     if (!currentContext(context, body) || ownModal !== modalEpoch) return;
@@ -626,27 +688,68 @@ async function openCounterparty(id, body) {
     const data = await request("counterparties/" + id);
     if (!currentContext(context, body) || ownModal !== modalEpoch) return;
     const item = data.counterparty;
-    const manage = cp.options.can_manage;
+    const manage = cpRowCan(item,"edit");
+    modal(item.name,'<div class="record-summary"><span class="status-tag status-' + statusClass(item.status) + '">' + esc(statusLabel(item.status)) + '</span><dl><div><dt>Телефон</dt><dd>' + esc(item.phone || "Не указан") + '</dd></div><div><dt>Адрес</dt><dd>' + esc([item.city,item.address].filter(Boolean).join(", ") || "Не указан") + '</dd></div><div><dt>Сайт</dt><dd id="record-website"></dd></div><div><dt>Ответственный</dt><dd>' + esc(item.assignee_name || "Не назначен") + '</dd></div></dl>' + (manage ? btn("Изменить данные", "edit-record", "secondary") : '') + '</div><div class="tabs record-tabs">' + ["contacts","conversations","location"].map((k,i) => btn(["Контакты","Разговоры","Местонахождение"][i],"record-"+k,i ? "" : "active")).join("") + '</div><div class="record-tab-body"></div>');
     dialog.classList.add("wide-dialog");
-    modal(esc(item.name),'<div class="record-summary"><span class="status-tag status-' + statusClass(item.status) + '">' + esc(statusLabel(item.status)) + '</span><dl><div><dt>Телефон</dt><dd>' + esc(item.phone || "Не указан") + '</dd></div><div><dt>Адрес</dt><dd>' + esc([item.city,item.address].filter(Boolean).join(", ") || "Не указан") + '</dd></div><div><dt>Сайт</dt><dd id="record-website"></dd></div><div><dt>Ответственный</dt><dd>' + esc(item.assignee_name || "Не назначен") + '</dd></div></dl>' + (manage ? btn("Изменить данные", "edit-record", "secondary") : '') + '</div><div class="tabs record-tabs">' + ["contacts","conversations","location"].map((k,i) => btn(["Контакты","Разговоры","Местонахождение"][i],"record-"+k,i ? "" : "active")).join("") + '</div><div class="record-tab-body"></div>');
     const website = dialog.querySelector("#record-website"); website.textContent = item.website || "Не указан";
     if (item.website) {
       try { const url = new URL(item.website); if (["https:","http:"].includes(url.protocol)) { const link = document.createElement("a"); link.href = url.href; link.textContent = item.website; link.target = "_blank"; link.rel = "noopener noreferrer"; website.replaceChildren(link); } } catch { /* Keep invalid legacy URLs as plain text. */ }
     }
     action(dialog, "edit-record", () => counterpartyDialog(item, body));
-    function tab(key) {
+    const detailModal = modalEpoch;
+    let activeTab = "", tabVersion = 0, tabCleanups = [];
+    const clearTab = () => { for (const cleanup of tabCleanups.splice(0)) { try { cleanup(); } catch {} } };
+    modalCleanups.push(clearTab);
+    async function tab(key) {
+      clearTab(); activeTab = key; const version = ++tabVersion;
       dialog.querySelectorAll(".record-tabs button").forEach(b => b.classList.toggle("active", b.dataset.act === "record-"+key));
-      dialog.querySelector(".record-tab-body").innerHTML = key === "contacts" ? '<p class="empty">Контактные лица пока не добавлены. Управление контактами появится на следующем этапе.</p>' : key === "conversations" ? '<p class="empty">История разговоров и аудит ИИ появятся после подключения модуля разговоров.</p>' : '<p class="meta">' + esc(item.address || "Добавьте адрес в карточке контрагента.") + '</p><p class="empty">Карта появится после подключения геокодирования.</p>';
+      const target = dialog.querySelector(".record-tab-body");
+      const ctx = featureContext(target,() => detailModal === modalEpoch && dialog.open && activeTab === key && version === tabVersion,tabCleanups);
+      if (key === "location") {
+        const address = [item.city,item.address].filter(Boolean).join(", ");
+        target.innerHTML = address ? '<p>' + esc(address) + '</p><p><a class="secondary map-link" target="_blank" rel="noopener noreferrer" href="https://yandex.ru/maps/?text=' + esc(encodeURIComponent(address)) + '">Открыть адрес в Яндекс Картах</a></p>' : '<p class="meta">Добавьте адрес в карточке контрагента, чтобы открыть его на карте.</p>';
+        return;
+      }
+      const render = window.CRMContent?.[key === "contacts" ? "openContacts" : "openCalls"];
+      if (!render) { target.innerHTML = '<p role="alert">Модуль данных не загрузился. Обновите страницу.</p>'; return; }
+      target.innerHTML = '<p class="loading" role="status">Загрузка…</p>';
+      try { await render(ctx,item); } catch (err) { if (ctx.current()) renderError(target,err.message,() => tab(key)); }
     }
     for (const key of ["contacts","conversations","location"]) action(dialog,"record-"+key,() => tab(key));
     tab("contacts");
   } catch (err) { if (currentContext(context, body)) toast(err.message,true); }
 }
+async function trashDialog(body) {
+  const context = captureContext();
+  modal("Корзина контрагентов",'<div class="trash-body"><p class="loading" role="status">Загрузка…</p></div>');
+  dialog.classList.add("wide-dialog");
+  const ownModal = modalEpoch;
+  const current = () => currentContext(context,body) && ownModal === modalEpoch && dialog.open;
+  let page = 1, busy = false;
+  async function load() {
+    if (!current() || busy) return; busy = true;
+    const target = dialog.querySelector(".trash-body");
+    try {
+      const data = await request("counterparties/trash?page=" + page + "&page_size=50"); if (!current()) return;
+      target.innerHTML = '<p class="meta">Контрагенты хранятся в корзине 14 суток. Найдено: ' + esc(data.total) + '.</p><div class="table-scroll"><table><thead><tr><th>Название</th><th>Адрес</th><th>Удалён</th><th>Действия</th></tr></thead><tbody>' + data.items.map(item => '<tr><td>' + esc(item.name) + '</td><td>' + esc(item.address || "—") + '</td><td>' + esc(new Date(item.archived_at).toLocaleString("ru-RU")) + '</td><td>' + btn("Восстановить","restore-" + item.id,"secondary") + '</td></tr>').join("") + '</tbody></table></div>' + (!data.items.length ? '<p class="empty">Корзина пуста.</p>' : '') + '<div class="pagination">' + btn("Назад","trash-prev","secondary") + '<span>Страница ' + esc(page) + '</span>' + btn("Далее","trash-next","secondary") + '</div><p class="error" role="alert"></p>';
+      const prev = target.querySelector('[data-act=trash-prev]'), next = target.querySelector('[data-act=trash-next]');
+      prev.disabled = page <= 1; next.disabled = page * data.page_size >= data.total;
+      prev.onclick = () => { page--; load(); }; next.onclick = () => { page++; load(); };
+      for (const item of data.items) action(target,"restore-" + item.id,async e => {
+        e.currentTarget.disabled = true;
+        try { await request("counterparties/" + item.id + "/restore",{version:item.version}); if (!current()) return; toast("Контрагент восстановлен"); await load(); if (current()) await loadCounterpartyRows(body); }
+        catch (err) { if (current()) { target.querySelector(".error").textContent = err.message; e.currentTarget.disabled = false; } }
+      });
+    } catch (err) { if (current()) renderError(target,err.message,load); }
+    finally { busy = false; }
+  }
+  await load();
+}
 function archiveDialog(ids, body) {
   const context = captureContext();
-  modal("Переместить в архив?",'<form method="post" class="stack"><p>' + (ids.length === 1 ? 'Контрагент исчезнет из активного списка.' : 'Выбрано записей: ' + ids.length + '. Они исчезнут из активного списка.') + ' Данные сохранятся на сервере.</p><p class="meta">Интерфейс восстановления из архива появится отдельно.</p>' + submit("Переместить в архив") + '</form>');
+  modal("Переместить в корзину?",'<form method="post" class="stack"><p>' + (ids.length === 1 ? 'Контрагент исчезнет из активного списка.' : 'Выбрано записей: ' + ids.length + '. Они исчезнут из активного списка.') + '</p><p class="meta">Восстановление доступно 14 суток в корзине контрагентов.</p>' + submit("Переместить в корзину") + '</form>');
   const ownModal = modalEpoch;
-  bindForm(dialog, async () => { await request("counterparties/bulk", {ids,action:"archive"}); if (!currentContext(context, body) || ownModal !== modalEpoch) return; dialog.close(); cp.selected.clear(); await loadCounterpartyRows(body); if (currentContext(context, body)) toast("Контрагенты перемещены в архив"); });
+  bindForm(dialog, async () => { await request("counterparties/bulk", {ids,action:"archive"}); if (!currentContext(context, body) || ownModal !== modalEpoch) return; dialog.close(); cp.selected.clear(); await loadCounterpartyRows(body); if (currentContext(context, body)) toast("Контрагенты перемещены в корзину"); });
 }
 function bulkDialog(key, body) {
   const context = captureContext();
@@ -681,19 +784,23 @@ function currentImport(state) {
   return importState === state && state.modal === modalEpoch && currentContext(state.context, state.body) && dialog.open;
 }
 async function importRequest(path, {form, signal, blob = false} = {}) {
-  const epoch = sessionEpoch;
+  const epoch = sessionEpoch, workspaceAtRequest = workspaceVersion;
   const options = {credentials:"include",cache:"no-store",signal};
   if (form) Object.assign(options,{method:"POST",headers:{"X-CSRFToken":session.csrf},body:form});
   const response = await fetch(api + "/api/" + path,options);
   if (!response.ok) {
     const data = await response.json().catch(() => ({}));
     if (epoch !== sessionEpoch) throw new Error("Сессия изменилась. Повторите действие.");
+    if (workspaceAtRequest !== workspaceVersion) throw new Error("Раздел изменился. Повторите действие.");
     const error = new Error(data.error || "Не удалось выполнить импорт. Повторите попытку.");
     error.status = response.status;
+    if (response.status === 401 && session?.user) expireSession();
+    else if (response.status === 403 && session?.user) recheckAccess();
     throw error;
   }
   const data = blob ? await response.blob() : await response.json();
   if (epoch !== sessionEpoch) throw new Error("Сессия изменилась. Повторите действие.");
+  if (workspaceAtRequest !== workspaceVersion) throw new Error("Раздел изменился. Повторите действие.");
   return data;
 }
 function canConfirmImport(state) {
@@ -702,9 +809,9 @@ function canConfirmImport(state) {
     typeof state.preview.preview_token === "string" && state.preview.preview_token);
 }
 function importDialog(body) {
-  if (!api || !cp.options?.can_manage || !session.user?.owner) return;
+  if (!cpCan("import")) return;
   const context = captureContext();
-  modal("Импорт контрагентов", '<div class="import-intro"><p>Загрузите Excel или JSON, проверьте результат и подтвердите добавление. До подтверждения база не изменится.</p></div><div class="import-templates"><span>Скачать шаблон</span>' + btn("Excel .xlsx", "template-xlsx", "secondary") + btn("JSON", "template-json", "secondary") + '</div><form id="import-form" class="stack"><label>Файл .xlsx или .json<input type="file" name="file" accept=".xlsx,.json" required></label><p class="meta import-file-hint">До 5 МБ и 5000 строк. Обязательно только название. Остальные ячейки можно оставить пустыми.</p><details class="import-format"><summary>Формат и правила импорта</summary><p>Столбцы шаблона Excel: «Название», «Телефон», «Статус», «Город», «Адрес», «Сайт», «Ответственный». В Excel также принимаются английские названия полей из JSON; повтор одного поля на двух языках не допускается. JSON — массив объектов с ключами <code>name, phone, status, city, address, website, assignee_id</code>. В поле «Ответственный» укажите ID действующего сотрудника организации или оставьте его пустым. Формулы Excel и неизвестные столбцы не принимаются.</p><p>Совпали название и адрес — строка будет пропущена, в том числе если оба адреса пусты. Одинаковые названия по разным адресам объединяются в сеть. Разные названия по одному адресу остаются отдельными контрагентами.</p><p>Пустые поля останутся пустыми. Дубли из архива также пропускаются — импорт не восстанавливает и не обновляет записи.</p></details><div class="import-file-name" role="status"></div><p class="error import-error" role="alert"></p><div class="actions">' + '<button class="btn" type="submit" data-act="import-preview">Проверить файл</button>' + '</div></form><div class="import-progress" role="status" hidden></div><div class="import-preview" hidden></div><div class="import-confirm-actions" hidden>' + btn("Подтвердить импорт", "import-confirm") + '<p class="meta">Будут добавлены только новые записи. Дубли не изменятся. Предпросмотр действует 30 минут.</p></div><div class="import-result" role="status" hidden></div>');
+  modal("Импорт контрагентов", '<div class="import-intro"><p>Загрузите Excel или JSON, проверьте результат и подтвердите добавление. До подтверждения база не изменится.</p></div><div class="import-templates"><span>Скачать шаблон</span>' + btn("Excel .xlsx", "template-xlsx", "secondary") + btn("JSON", "template-json", "secondary") + '</div><form id="import-form" class="stack"><label>Файл .xlsx или .json<input type="file" name="file" accept=".xlsx,.json" required></label><p class="meta import-file-hint">До 5 МБ и 5000 строк. Обязательно только название. Остальные ячейки можно оставить пустыми.</p><details class="import-format"><summary>Формат и правила импорта</summary><p>Столбцы шаблона Excel: «Название», «Телефон», «Статус», «Город», «Адрес», «Сайт», «Ответственный». В Excel также принимаются английские названия полей из JSON; повтор одного поля на двух языках не допускается. JSON — массив объектов с ключами <code>name, phone, status, city, address, website, assignee_id</code>. В поле «Ответственный» укажите ID действующего сотрудника организации или оставьте его пустым. Формулы Excel и неизвестные столбцы не принимаются.</p><p>Совпали название и адрес — строка будет пропущена, в том числе если оба адреса пусты. Одинаковые названия по разным адресам объединяются в сеть. Разные названия по одному адресу остаются отдельными контрагентами.</p><p>Пустые поля останутся пустыми. Дубли из корзины также пропускаются — импорт не восстанавливает и не обновляет записи.</p></details><div class="import-file-name" role="status"></div><p class="error import-error" role="alert"></p><div class="actions">' + '<button class="btn" type="submit" data-act="import-preview">Проверить файл</button>' + '</div></form><div class="import-progress" role="status" hidden></div><div class="import-preview" hidden></div><div class="import-confirm-actions" hidden>' + btn("Подтвердить импорт", "import-confirm") + '<p class="meta">Будут добавлены только новые записи. Дубли не изменятся. Предпросмотр действует 30 минут.</p></div><div class="import-result" role="status" hidden></div>');
   dialog.classList.add("wide-dialog","import-dialog");
   const state = {context,body,modal:modalEpoch,file:null,preview:null,result:null,pending:false,stage:"file",operation:0,controller:null,downloads:new Map(),refreshed:false,nodes:{
     file:dialog.querySelector('[name="file"]'), error:dialog.querySelector(".import-error"), name:dialog.querySelector(".import-file-name"),
@@ -836,186 +943,8 @@ async function downloadImportTemplate(state,format) {
 dialog.addEventListener("cancel",event => { if (importState?.pending) event.preventDefault(); });
 dialog.addEventListener("close",() => { if (!dialog.open) { clearImportState(); dialog.classList.remove("import-dialog"); dialog.removeAttribute("aria-busy"); } });
 
-dialog.addEventListener("close", () => dialog.classList.remove("wide-dialog"));
+dialog.addEventListener("close", () => { if (!dialog.open) { cleanupModal(); dialog.classList.remove("wide-dialog"); } });
 
-function inviteDialog() {
-  modal(
-    "Пригласить сотрудника",
-    '<form method="post" class="stack">' +
-      field("Электронная почта", "email", "email", 'required maxlength="150"') +
-      '<p class="meta">Одноразовая ссылка действует 24 часа. Передайте её сотруднику лично.</p>' +
-      submit("Создать ссылку") +
-      "</form>",
-  );
-  bindForm(dialog, async (data) => {
-    const { url } = await request("invites", data);
-    modal(
-      "Ссылка для сотрудника",
-      '<div class="stack">' +
-        field("Ссылка-приглашение", "url", "text", "readonly") +
-        btn("Скопировать ссылку", "copy") +
-        '<p class="meta" role="status"></p></div>',
-    );
-    const input = dialog.querySelector("input");
-    input.value = url;
-    action(dialog, "copy", async () => {
-      try {
-        await navigator.clipboard.writeText(url);
-        dialog.querySelector("[role=status]").textContent =
-          "Ссылка скопирована.";
-      } catch {
-        input.select();
-        dialog.querySelector("[role=status]").textContent =
-          "Скопируйте выделенную ссылку.";
-      }
-    });
-  });
-}
-function newRole() {
-  modal(
-    "Новая роль",
-    '<form method="post" class="stack">' +
-      field("Название роли", "name", "text", 'required maxlength="64"') +
-      submit("Создать роль") +
-      "</form>",
-  );
-  bindForm(dialog, async (data) => {
-    await request("roles", data);
-    dialog.close();
-    await workspace();
-  });
-}
-function editMember(m) {
-  const choices = staff.roles
-    .map(
-      (r) =>
-        '<label><input type="checkbox" value="' +
-        r.id +
-        '" ' +
-        (m.roles.includes(r.id) ? "checked" : "") +
-        ">" +
-        esc(r.name) +
-        "</label>",
-    )
-    .join("");
-  modal(
-    "Управление сотрудником",
-    '<form method="post" class="stack"><strong>' +
-      esc(m.name) +
-      '</strong><p class="meta">' +
-      esc(m.email) +
-      '</p><h3>Роли</h3><div class="checks">' +
-      (choices || '<p class="meta">В организации пока нет ролей.</p>') +
-      "</div>" +
-      submit("Сохранить роли") +
-      btn("Исключить из организации", "remove", "secondary") +
-      "</form>",
-  );
-  bindForm(dialog, async (_, form) => {
-    await request("members/" + m.id, {
-      action: "roles",
-      roles: [...form.querySelectorAll(":checked")].map((i) => Number(i.value)),
-    });
-    dialog.close();
-    await workspace();
-  });
-  action(dialog, "remove", () => {
-    modal(
-      "Исключить сотрудника?",
-      '<form method="post" class="stack"><p>' +
-        esc(m.name) +
-        ' потеряет роли и доступ к организации.</p><p class="error" role="alert"></p><div class="actions">' +
-        btn("Отмена", "cancel", "secondary") +
-        '<button class="danger" type="submit">Исключить</button></div></form>',
-    );
-    action(dialog, "cancel", () => editMember(m));
-    bindForm(dialog, async () => {
-      await request("members/" + m.id, { action: "remove" });
-      dialog.close();
-      await workspace();
-    });
-  });
-}
-function renderStaff(body) {
-  const members = staffTab === "members";
-  body.innerHTML =
-    '<div class="tabs">' +
-    ["members", "roles"]
-      .map((k) =>
-        btn(
-          k === "members"
-            ? "Сотрудники · " + staff.members.length
-            : "Роли · " + staff.roles.length,
-          k,
-          staffTab === k ? "active" : "",
-        ),
-      )
-      .join("") +
-    '</div><div class="section-tools">' +
-    (members
-      ? '<input type="search" aria-label="Поиск сотрудников" placeholder="Поиск по имени или почте">'
-      : "<h2>Роли организации</h2>" + btn("Создать роль", "new", "secondary")) +
-    '</div><section class="panel" aria-label="' +
-    (members ? "Сотрудники" : "Роли") +
-    '"></section>';
-  for (const k of ["members", "roles"])
-    action(body, k, () => {
-      staffTab = k;
-      renderStaff(body);
-    });
-  const panel = body.querySelector(".panel");
-  if (!members) {
-    action(body, "new", newRole);
-    panel.innerHTML =
-      staff.roles
-        .map(
-          (r) =>
-            '<div class="row"><strong class="person">' +
-            esc(r.name) +
-            '</strong><span class="meta">Сотрудников · ' +
-            staff.members.filter((m) => m.roles.includes(r.id)).length +
-            "</span></div>",
-        )
-        .join("") || '<p class="empty">Пока нет ролей.</p>';
-    return;
-  }
-  const input = body.querySelector("input");
-  input.value = search;
-  function rows() {
-    const filtered = staff.members.filter((m) =>
-      (m.name + " " + m.email).toLowerCase().includes(search.toLowerCase()),
-    );
-    panel.innerHTML =
-      filtered
-        .map(
-          (m) =>
-            '<div class="row">' +
-            avatar(m.name) +
-            '<div class="person"><strong>' +
-            esc(m.name) +
-            "</strong><small>" +
-            esc(m.email) +
-            "</small></div><div>" +
-            (m.owner
-              ? '<span class="tag">Создатель</span>'
-              : staff.roles
-                  .filter((r) => m.roles.includes(r.id))
-                  .map((r) => '<span class="tag">' + esc(r.name) + "</span>")
-                  .join("")) +
-            "</div>" +
-            (m.owner ? "" : btn("Управлять", "member-" + m.id, "secondary")) +
-            "</div>",
-        )
-        .join("") || '<p class="empty">Совпадений нет.</p>';
-    for (const m of filtered)
-      action(panel, "member-" + m.id, () => editMember(m));
-  }
-  input.oninput = () => {
-    search = input.value;
-    rows();
-  };
-  rows();
-}
 async function start(useInvite = true) {
   if (!api) {
     installSession({user:{org:"Демонстрация", name:"Предпросмотр", owner:true}});
@@ -1047,4 +976,75 @@ async function start(useInvite = true) {
       "Не удалось подключиться к серверу CRM. Проверьте соединение и обновите страницу.";
   }
 }
+let notificationSignals = new Map();
+let soundContext = null;
+async function enableNotificationSound() {
+  const Audio = window.AudioContext || window.webkitAudioContext;
+  if (!Audio) throw new Error("Браузер не поддерживает звук уведомлений.");
+  soundContext ||= new Audio();
+  await soundContext.resume();
+}
+function signalNotification() {
+  if (!soundContext || soundContext.state !== "running") return;
+  const oscillator = soundContext.createOscillator(), gain = soundContext.createGain();
+  oscillator.type = "sine"; oscillator.frequency.value = 740; gain.gain.value = 0.07;
+  oscillator.connect(gain); gain.connect(soundContext.destination);
+  oscillator.start(); gain.gain.exponentialRampToValueAtTime(0.001,soundContext.currentTime + 0.3);
+  oscillator.stop(soundContext.currentTime + 0.3);
+}
+function startNotifications(ctx) {
+  const rail = document.createElement("aside"); rail.className = "notification-rail"; rail.setAttribute("aria-label","Уведомления"); document.body.append(rail);
+  let stopped = false, pending = false, preferences = {}, items = [], expanded = true;
+  const current = () => !stopped && ctx.current();
+  function render() {
+    if (!current()) return;
+    const active = items.filter(n => !n.resolved_at && (!n.read_at || (n.requires_ack && !n.acknowledged_at)));
+    rail.innerHTML = '<div class="notification-head"><button type="button" data-toggle aria-expanded="' + expanded + '">Уведомления <span class="count-badge">' + active.length + '</span></button><button type="button" class="text-button" data-prefs aria-label="Настроить уведомления">Настройки</button></div><div class="notification-items" ' + (expanded ? '' : 'hidden') + '>' + active.slice(0,8).map(n => '<article class="notification-item ' + (n.requires_ack && !n.acknowledged_at ? 'urgent' : '') + '"><strong>' + esc(n.title) + '</strong><p>' + esc(n.body) + '</p><div class="actions">' + (n.requires_ack && !n.acknowledged_at ? '<button type="button" class="btn" data-ack="' + n.id + '">Увидел</button>' : '<button type="button" class="secondary" data-read="' + n.id + '">Прочитано</button>') + (["overdue","supervisor_alert"].includes(n.kind) ? '<button type="button" class="text-button" data-stop="' + n.id + '">Остановить мои тревоги</button>' : '') + '</div></article>').join('') + (!active.length ? '<p class="meta notification-empty">Новых уведомлений нет.</p>' : '') + '</div><p class="error" data-notification-error role="status"></p>';
+    rail.querySelector('[data-toggle]').onclick = () => { expanded = !expanded; render(); };
+    rail.querySelector('[data-prefs]').onclick = notificationPreferences;
+    for (const action of ["ack","read","stop"]) rail.querySelectorAll('[data-' + action + ']').forEach(b => b.onclick = async () => {
+      if (!current()) return; b.disabled = true;
+      try { await ctx.request('work/notifications/' + b.dataset[action] + '/ack',{action}); if (current()) await poll(); }
+      catch (err) { if (current()) { rail.querySelector('[data-notification-error]').textContent = err.message; b.disabled = false; } }
+    });
+  }
+  function notificationPreferences() {
+    const root = modal('Уведомления','<form class="stack"><label class="check-label"><input type="checkbox" name="reminders" ' + (preferences.reminders !== false ? 'checked' : '') + '> Напоминания о задачах</label><label class="check-label"><input type="checkbox" name="sound" ' + (preferences.sound ? 'checked' : '') + '> Звук уведомлений</label>' + field('Повтор срочного уведомления, секунд','urgent_repeat_seconds','number','required min="60" max="600" value="' + esc(preferences.urgent_repeat_seconds || 60) + '"') + '<p class="meta">Срочная новая задача напоминает о себе до «Увидел». Подтверждение не завершает задачу. Браузеру требуется ваше действие для включения звука.</p>' + submit('Сохранить') + '</form>');
+    const ownModal = modalEpoch;
+    root.querySelector('[name=sound]').onchange = async e => {
+      if (!e.target.checked) return;
+      try { await enableNotificationSound(); if (current() && ownModal === modalEpoch) signalNotification(); } catch (err) { if (current() && ownModal === modalEpoch) { e.target.checked = false; root.querySelector('.error').textContent = err.message; } }
+    };
+    bindForm(root,async (_,form) => {
+      const sound = form.querySelector('[name=sound]').checked;
+      if (sound) await enableNotificationSound();
+      if (!current() || ownModal !== modalEpoch || !root.open) return;
+      const value = {reminders:form.querySelector('[name=reminders]').checked,sound,urgent_repeat_seconds:Number(form.querySelector('[name=urgent_repeat_seconds]').value)};
+      await ctx.request('work/notifications/preferences',value);
+      if (!current() || ownModal !== modalEpoch) return;
+      preferences = value; root.close(); toast('Настройки уведомлений сохранены'); await poll();
+    });
+  }
+  async function poll() {
+    if (!current() || pending) return;
+    pending = true;
+    try {
+      const data = await ctx.request('work/notifications'); if (!current()) return;
+      preferences = data.preferences || {}; items = data.notifications || [];
+      let play = false;
+      for (const n of items) {
+        const sequence = Number(n.signal_sequence || 0);
+        if (!n.resolved_at && !n.acknowledged_at && (!n.read_at || n.requires_ack) && n.sound && preferences.sound && sequence > (notificationSignals.get(n.id) ?? -1)) play = true;
+        notificationSignals.set(n.id,sequence);
+      }
+      render(); if (play) signalNotification();
+    } catch (err) {
+      if (current()) { if (!rail.innerHTML) render(); rail.querySelector('[data-notification-error]').textContent = 'Уведомления: ' + err.message; }
+    } finally { pending = false; }
+  }
+  const timer = setInterval(poll,30000);
+  ctx.onCleanup(() => { stopped = true; clearInterval(timer); rail.remove(); });
+  poll();
+}
+
 start();
