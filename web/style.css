@@ -1049,6 +1049,7 @@ audio { width: min(100%,450px); }
   .agent-toolbar, .agent-history, .agent-composer { padding-inline: 12px; }
   .agent-status-popover { left: 0; right: auto; }
   .agent-message { max-width: 94%; }
+  body:has(.agent-workspace) .notification-rail:has(.notification-empty) { position: static; margin: 0 12px 12px auto; }
 }
 @media (max-width: 420px) {
   .knowledge-search-form > .btn { width: 100%; }
