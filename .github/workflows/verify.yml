@@ -16,6 +16,12 @@ jobs:
         run: |
           for script in web/*.js; do node --check "$script"; done
           node tests/session-state.mjs
+      - name: Verify phone, landscape and desktop layouts
+        run: |
+          npm ci --ignore-scripts
+          node node_modules/playwright/cli.js install --with-deps chromium
+          npm run test:mobile
+          npm audit --audit-level=high
       - name: Scan source for secrets
         run: |
           python3 -m venv "$RUNNER_TEMP/security-tools"

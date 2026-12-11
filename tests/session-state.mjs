@@ -531,3 +531,23 @@ for (const path of ['https://other.example.test/recording','content/media/../../
 run('installSession({user:null})');
 assert.throws(()=>run('streamCtx.mediaURL(mediaPath)'),/Раздел изменился/);
 console.log('PASS: native audio URL origin/path and session guards');
+
+// The Android shell can save only fixed same-origin HTTPS downloads. It gets
+// no token or blob URL, and an obsolete workspace cannot start a download.
+run('installSession({user:{id:4,name:"Synthetic member",org:"Synthetic org"}}); window.navigator={userAgent:"Synthetic SostavAndroid/1.0"}; androidCtx=featureContext(app)');
+const androidLinksBefore=links.length;
+await run('androidCtx.download("counterparties/export","synthetic.csv")');
+assert.equal(links.length,androidLinksBefore+1);
+assert.equal(links.at(-1).href,'https://crm.example.test/api/counterparties/export');
+assert.equal(links.at(-1).download,'synthetic.csv');
+assert.equal(links.at(-1).clicked,true);
+for (const path of ['https://other.example.test/file','../logout','counterparties/export?token=synthetic','content/media/12345678-1234-1234-1234-123456789abc/download/?redirect=elsewhere']) {
+  context.badDownload=path;
+  await assert.rejects(run('androidCtx.download(badDownload,"file")'),/Файл недоступен/);
+}
+run('location.origin="https://other.example.test"');
+await assert.rejects(run('androidCtx.download("counterparties/export","file")'),/Файл недоступен/);
+run('location.origin="https://crm.example.test"; installSession({user:null})');
+await assert.rejects(run('androidCtx.download("counterparties/export","file")'),/Раздел изменился/);
+assert.equal(links.length,androidLinksBefore+1);
+console.log('PASS: Android direct download origin/path and stale-session guards');
