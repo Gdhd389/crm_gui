@@ -27,8 +27,8 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/security-tools"
           "$RUNNER_TEMP/security-tools/bin/pip" install detect-secrets==1.5.0
           # Git runtime metadata can quote public commit SHAs in FETCH_HEAD.
-          # Keep all source and dotfiles covered, excluding only root Git metadata.
-          "$RUNNER_TEMP/security-tools/bin/detect-secrets" scan --all-files --exclude-files '^\.git/' > "$RUNNER_TEMP/gui-secrets.json"
+          # Exclude generated test dependencies; keep all first-party source and dotfiles covered.
+          "$RUNNER_TEMP/security-tools/bin/detect-secrets" scan --all-files --exclude-files '^(\.git|node_modules)/' > "$RUNNER_TEMP/gui-secrets.json"
           python3 - <<'PYSCAN'
           import json, os
           from pathlib import Path
