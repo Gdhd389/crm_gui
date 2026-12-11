@@ -551,3 +551,13 @@ run('location.origin="https://crm.example.test"; installSession({user:null})');
 await assert.rejects(run('androidCtx.download("counterparties/export","file")'),/Раздел изменился/);
 assert.equal(links.length,androidLinksBefore+1);
 console.log('PASS: Android direct download origin/path and stale-session guards');
+
+// Replaced quick-action sheets must not send a stale submit into a new
+// organization, even before the server performs its own isolation checks.
+context.quickCalls=[];
+run('installSession({user:{id:4,name:"Synthetic member",org:"A",owner:true}});cp.options={can_manage:true,statuses:[{key:"new",label:"New"}]};request=async(path,data)=>{quickCalls.push({path,data});return {};};quickCounterparty({id:9,name:"Synthetic record",status:"new",version:1,can_edit:true},"status",app)');
+const obsoleteQuickForm=dialog.querySelector('form');obsoleteQuickForm.formValues={value:'new'};
+run('installSession({user:{id:4,name:"Synthetic member",org:"B",owner:true}})');
+await obsoleteQuickForm.fire('submit');
+assert.equal(context.quickCalls.length,0);
+console.log('PASS: replaced phone quick-action form cannot submit into a new organization');
