@@ -3,6 +3,18 @@ const app = document.querySelector("#app");
 const dialog = document.querySelector("#dialog");
 const api = window.CRM_API_ORIGIN ? new URL(window.CRM_API_ORIGIN).origin : null;
 const authPage = api ? new URL("/auth/", api) : null;
+const phoneLayout = () => !!window.matchMedia?.("(max-width:760px), (max-width:1024px) and (pointer:coarse)").matches;
+const nativeAppMenu = () => /SostavAndroid\//.test(window.navigator?.userAgent || "") ? '<a class="native-app-menu secondary" href="sostav://app-menu" aria-label="Меню приложения">Меню приложения</a>' : '';
+// Android uses the system document picker for authenticated downloads.
+// No JavaScript bridge or bearer token is used.
+function nativeDownload(path, filename) {
+  if (!/SostavAndroid\//.test(window.navigator?.userAgent || "")) return false;
+  if (!api || location.origin !== api || !session?.user || !/^(?:counterparties\/export|counterparties\/import\/template\?format=(?:xlsx|json)|content\/media\/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\/download\/)$/i.test(path)) throw new Error("Файл недоступен.");
+  const link = document.createElement("a");
+  link.href = api + "/api/" + path; link.download = filename || "crm-export";
+  document.body.append(link); link.click(); link.remove();
+  return true;
+}
 let inviteToken =
   new URLSearchParams(location.hash.slice(1)).get("invite") || "";
 if (inviteToken)
@@ -136,7 +148,7 @@ function bindForm(root, fn) {
 function modal(title, html) {
   cleanupModal();
   clearImportState();
-  dialog.classList.remove("import-dialog", "wide-dialog");
+  dialog.classList.remove("import-dialog", "wide-dialog", "phone-record", "phone-menu-dialog", "phone-action-sheet");
   dialog.removeAttribute("aria-busy");
   modalEpoch++;
   dialog.innerHTML =
@@ -166,7 +178,7 @@ function auth(mode) {
     : "Вход в CRM";
   app.innerHTML =
     '<main class="auth"><aside class="cover">' +
-    brand +
+    brand + nativeAppMenu() +
     '<div class="art" aria-hidden="true"><i></i><i></i><i></i><i></i></div><p class="cover-title">Рабочее пространство <em>команды</em></p></aside><section class="auth-pane"><div class="auth-inner"><h1>' +
     title +
     '</h1><p class="hint">' +
@@ -323,6 +335,8 @@ const iconPaths = {
   open: '<path d="M14 3h7v7m0-7L11 13M10 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-5"/>',
   archive: '<rect x="3" y="3" width="18" height="4" rx="1"/><path d="M5 7v13h14V7m-10 4h6"/>',
   menu: '<path d="M4 6h16M4 12h16M4 18h16"/>',
+  more: '<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
+  back: '<path d="m14 5-7 7 7 7M7 12h14"/>',
   bell: '<path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9m-9 12h6"/>',
   shield: '<path d="m12 3 8 3v6c0 5-8 9-8 9s-8-4-8-9V6l8-3Zm-4 9 3 3 5-6"/>',
 };
@@ -331,6 +345,7 @@ const cp = {
   page: 1, q: "", status: "", city: "", assignee: "",
   selected: new Set(), batch: false, data: null, options: null, request: 0,
 };
+let lastMobileCRM = "counterparties";
 let workspaceVersion = 0;
 let workspaceCleanups = [];
 let modalCleanups = [];
@@ -376,6 +391,8 @@ function featureContext(body, extraCurrent, cleanup = workspaceCleanups) {
       return api + "/api/" + path;
     },
     download: async (path,filename) => {
+      requireCurrent();
+      if (nativeDownload(path,filename)) return;
       const blob = await scopedFile(path,{blob:true});
       const href = URL.createObjectURL(blob); const link = document.createElement("a");
       link.href = href; link.download = filename || "crm-export"; document.body.append(link); link.click(); link.remove();
@@ -417,6 +434,7 @@ function installSession(next) {
   cp.page = 1; cp.q = cp.status = cp.city = cp.assignee = "";
   cp.selected.clear(); cp.batch = false;
   staff = null; search = ""; section = null;
+  lastMobileCRM = "counterparties";
   document.querySelector("#toast")?.remove();
 }
 let toastTimer;
@@ -438,6 +456,21 @@ function orgDialog() {
   if (!api) { toast("Сервер CRM не подключён. Организации доступны в рабочей сессии."); return; }
   window.CRMAdmin?.organizations(featureContext(app));
 }
+function mobileMenu(body) {
+  const keys=session.user.org?Object.keys(titles).filter(k=>!["counterparties","map","knowledge","tasks","reports"].includes(k)&&(k!=="staff"||can("staff.view"))&&(k!=="settings"||can("settings.manage"))):[];
+  modal("Ещё",'<div class="phone-more"><p class="meta">'+esc(session.user.org||"Мой аккаунт")+'</p><div class="phone-module-grid">'+keys.map(k=>'<button class="phone-module" data-mobile-section="'+k+'">'+icon(k)+'<span>'+titles[k]+'</span></button>').join("")+'</div><div class="phone-account-actions">'+btn("Мой профиль","phone-profile","secondary")+btn("Организации","phone-organizations","secondary")+nativeAppMenu()+'</div></div>');
+  dialog.classList.add("phone-menu-dialog");
+  dialog.querySelectorAll("[data-mobile-section]").forEach(control=>control.onclick=()=>{section=control.dataset.mobileSection;dialog.close();window.scrollTo?.({top:0,behavior:"instant"});workspace();});
+  action(dialog,"phone-profile",()=>api?window.CRMAdmin?.profile(featureContext(body)):toast("Для работы с аккаунтом подключите защищённый сервер."));
+  action(dialog,"phone-organizations",orgDialog);
+}
+function counterpartyTools(body) {
+  const tools=[["import","Импорт из Excel / JSON","import-counterparties"],["export","Экспорт CSV","export-counterparties"],["delete","Корзина","trash-counterparties"]].filter(([permission])=>cpCan(permission));
+  modal("Действия с базой",'<div class="phone-action-list">'+tools.map(([,label,id])=>btn(label,"phone-"+id,"secondary")).join("")+((cpCan("edit")||cpCan("delete"))?btn(cp.batch?"Завершить выбор":"Выбрать несколько записей","phone-batch","secondary"):"")+'</div>');
+  dialog.classList.add("phone-action-sheet");
+  for(const [, ,id] of tools)action(dialog,"phone-"+id,()=>{dialog.close();app.querySelector('[data-act="'+id+'"]').click();});
+  action(dialog,"phone-batch",()=>{dialog.close();app.querySelector('[data-act="batch"]').click();});
+}
 async function workspace() {
   cleanupWorkspace(); cleanupModal();
   if (dialog.open) dialog.close();
@@ -446,23 +479,31 @@ async function workspace() {
   const preview = !api;
   const u = session.user;
   const context = captureContext();
-  if (!section || !titles[section] || (section === "staff" && !can("staff.view")) || (section === "settings" && !can("settings.manage"))) section = "dashboard";
+  if (!section || !titles[section] || (section === "staff" && !can("staff.view")) || (section === "settings" && !can("settings.manage"))) section = phoneLayout()&&u.org?"counterparties":"dashboard";
+  const crmKeys=["counterparties","map","knowledge"], mobileGroup=crmKeys.includes(section)?"crm":["tasks","reports"].includes(section)?section:"more";
+  if(mobileGroup==="crm")lastMobileCRM=section;
   const keys = u.org ? Object.keys(titles).filter(k => (k !== "staff" || preview || can("staff.view")) && (k !== "settings" || preview || can("settings.manage"))) : [];
-  app.innerHTML = '<div class="shell"><aside class="sidebar">' +
-    '<div class="sidebar-top">' + brand + btn(icon("menu"), "menu", "icon-button mobile-menu") + '</div>' +
+  app.innerHTML = '<div class="shell"><header class="phone-header"><button class="phone-workspace" data-act="phone-org" aria-label="Текущая организация: '+esc(u.org||"Без организации")+'"><strong>'+esc(mobileGroup==="crm"?"CRM":({staff:"Команда",settings:"Настройки"}[section]||titles[section]))+'</strong><span><span class="phone-org-name">'+esc(u.org||"Мой аккаунт")+'</span>'+icon("chevron")+'</span></button><div class="phone-header-actions">'+(section==="counterparties"?'<button class="icon-button" data-act="phone-tools" aria-label="Действия с базой">'+icon("more")+'</button>':"")+(!preview&&u.org?'<button class="icon-button mobile-notifications" data-act="notifications" aria-label="Уведомления" aria-controls="notification-panel" aria-expanded="false">'+icon("bell")+'</button>':"")+'</div></header>'+(mobileGroup==="crm"&&u.org?'<nav class="phone-subnav" aria-label="Разделы CRM">'+crmKeys.map(k=>'<button data-section="'+k+'" '+(section===k?'class="active" aria-current="page"':"")+'>'+titles[k]+'</button>').join("")+'</nav>':"")+'<aside class="sidebar">' +
+    '<div class="sidebar-top">' + brand + '<div class="mobile-header-actions">'+btn(icon("menu"), "menu", "icon-button mobile-menu") + '</div></div>' +
     '<button class="org" data-act="org" ' + '' + '><span class="org-emblem" aria-hidden="true">' + esc((u.org || "С")[0].toUpperCase()) + '</span><span><small>Организация</small><strong>' + esc(u.org || "Без организации") + '</strong></span>' + icon("chevron") + '</button>' +
-    '<span class="nav-label">Рабочее пространство</span><nav class="nav" aria-label="Разделы CRM">' +
+    '<span class="nav-label">Рабочее пространство</span><nav id="workspace-nav" class="nav" aria-label="Разделы CRM">' +
     keys.map(k => '<button data-section="' + k + '" ' + (section === k ? 'class="active" aria-current="page"' : '') + '>' + icon(k) + '<span>' + titles[k] + '</span></button>').join("") + '</nav>' +
     '<div class="sidebar-bottom"><div class="connection"><span class="connection-dot"></span>' + (preview ? 'Предпросмотр' : 'Рабочая сессия') + '</div><button class="account" data-act="profile" title="Мой профиль">' + avatar(u.name,u.avatar) + '<span><strong>' + esc(u.name) + '</strong><small>' + esc(u.owner ? 'Владелец организации' : u.position || 'Сотрудник') + '</small></span></button></div></aside>' +
     '<div class="content"><header class="top"><span>Рабочее пространство <span class="breadcrumb-sep">/</span> <strong>' + esc(titles[section]) + '</strong></span><span class="top-date">' + esc(new Intl.DateTimeFormat("ru", {day:"numeric", month:"long", year:"numeric"}).format(new Date())) + '</span></header>' +
-    '<main class="main"><div class="heading"><div><p class="eyebrow">' + (section === "counterparties" ? 'БАЗА КЛИЕНТОВ' : 'СОСТАВ · CRM') + '</p><h1>' + esc(u.org ? titles[section] : "Мой аккаунт") + '</h1><p class="heading-description">' + esc({dashboard:"Всё, что нужно для работы вашей команды.",counterparties:"Контакты, статусы и ответственные в одном месте.",knowledge:"Общие знания и ответы с опорой на документы.",tasks:"Планирование рабочего дня и задач команды.",map:"Визиты и маршруты сотрудников.",assistant:"Помощь в планировании и анализе работы.",reports:"Результаты работы и обратная связь.",staff:"Сотрудники, права и подчинение в организации.",settings:"График работы, напоминания и политика действий ИИ."}[section]) + '</p></div><div class="heading-actions">' + (section === "staff" && u.owner && !preview ? btn(icon("plus") + "Пригласить сотрудника", "invite") : '') + '</div></div><div id="body"></div></main></div></div>';
+    '<main class="main"><div class="heading"><div><p class="eyebrow">' + (section === "counterparties" ? 'БАЗА КЛИЕНТОВ' : 'СОСТАВ · CRM') + '</p><h1>' + esc(u.org ? titles[section] : "Мой аккаунт") + '</h1><p class="heading-description">' + esc({dashboard:"Всё, что нужно для работы вашей команды.",counterparties:"Контакты, статусы и ответственные в одном месте.",knowledge:"Общие знания и ответы с опорой на документы.",tasks:"Планирование рабочего дня и задач команды.",map:"Визиты и маршруты сотрудников.",assistant:"Помощь в планировании и анализе работы.",reports:"Результаты работы и обратная связь.",staff:"Сотрудники, права и подчинение в организации.",settings:"График работы, напоминания и политика действий ИИ."}[section]) + '</p></div><div class="heading-actions">' + (section === "staff" && u.owner && !preview ? btn(icon("plus") + "Пригласить сотрудника", "invite") : '') + '</div></div><div id="body"></div></main></div>' +
+    '<nav class="mobile-shortcuts" aria-label="Основные разделы">'+(u.org?'<button data-section="'+lastMobileCRM+'" '+(mobileGroup==="crm"?'class="active" aria-current="page"':"")+'>'+icon("counterparties")+'<span>CRM</span></button>'+["tasks","reports"].map(k=>'<button data-section="'+k+'" '+(mobileGroup===k?'class="active" aria-current="page"':"")+'>'+icon(k)+'<span>'+titles[k]+'</span></button>').join(""):"")+'<button data-act="more" '+(mobileGroup==="more"?'class="active"':"")+' aria-haspopup="dialog">'+icon("menu")+'<span>Ещё</span></button></nav></div>';
   app.querySelector('[data-act="menu"]').setAttribute("aria-label", "Открыть меню разделов");
   app.querySelector('[data-act="menu"]').setAttribute("aria-expanded", "false");
-  action(app, "menu", e => {
+  app.querySelector('[data-act="menu"]').setAttribute("aria-controls", "workspace-nav");
+  function toggleMenu() {
     const open = app.querySelector(".sidebar").classList.toggle("is-open");
-    e.currentTarget.setAttribute("aria-expanded", String(open));
-  });
-  app.querySelectorAll("[data-section]").forEach(b => { b.onclick = () => { section = b.dataset.section; workspace(); }; });
+    for (const control of app.querySelectorAll('[data-act="menu"], [data-act="more"]')) control.setAttribute("aria-expanded", String(open));
+  }
+  action(app, "menu", toggleMenu);
+  action(app, "more", ()=>mobileMenu(app.querySelector("#body")));
+  action(app, "phone-org",orgDialog);
+  action(app, "phone-tools",()=>counterpartyTools(app.querySelector("#body")));
+  app.querySelectorAll("[data-section]").forEach(b => { b.onclick = () => { section = b.dataset.section; window.scrollTo?.({top:0,behavior:"instant"}); workspace(); }; });
   action(app, "org", orgDialog);
   const body = app.querySelector("#body");
   if (preview) {
@@ -531,7 +572,11 @@ async function renderCounterparties(body, preview) {
   const manage = cpCan("edit") && !preview;
   const batchAllowed = !preview && (manage || cpCan("delete"));
   const heading = app.querySelector(".heading-actions");
-  heading.innerHTML = (cpCan("export") ? btn("Экспорт CSV","export-counterparties","secondary") : "") + (cpCan("delete") ? btn("Корзина","trash-counterparties","secondary") : "") + (cpCan("import") ? btn("Импорт", "import-counterparties", "secondary") : "") + (cpCan("create") ? btn(icon("plus") + "Добавить контрагента", "create-counterparty") : "");
+  heading.classList.add("cp-heading-actions");
+  const secondaryActions = (cpCan("export") ? btn("Экспорт CSV","export-counterparties","secondary") : "") + (cpCan("delete") ? btn("Корзина","trash-counterparties","secondary") : "") + (cpCan("import") ? btn("Импорт", "import-counterparties", "secondary") : "");
+  heading.innerHTML = (cpCan("create") ? btn(icon("plus") + '<span class="desktop-button-label">Добавить контрагента</span><span class="mobile-button-label">Добавить</span>', "create-counterparty") : "") + (secondaryActions ? '<button class="secondary cp-actions-toggle" data-act="cp-actions" aria-expanded="false" aria-controls="cp-secondary-actions">Действия ' + icon("chevron") + '</button><div id="cp-secondary-actions" class="cp-secondary-actions">' + secondaryActions + '</div>' : "");
+  action(heading,"cp-actions",e=>{const open=heading.querySelector(".cp-secondary-actions").classList.toggle("is-expanded");e.currentTarget.setAttribute("aria-expanded",String(open));});
+  heading.querySelector('[data-act="create-counterparty"]')?.setAttribute("aria-label","Добавить контрагента");
   action(heading, "create-counterparty", () => counterpartyDialog(null, body));
   action(heading, "import-counterparties", () => importDialog(body));
   action(heading, "trash-counterparties", () => trashDialog(body));
@@ -604,8 +649,15 @@ function renderCounterpartyRows(body, preview = false) {
     const status = edit ? '<select class="cell-select status-select status-' + statusClass(item.status) + '" aria-label="Статус" data-field="status" ' + controls + '>' + cp.options.statuses.map(s => '<option value="' + esc(s.key) + '" ' + (s.key === item.status ? 'selected' : '') + '>' + esc(s.label) + '</option>').join("") + '</select>' : '<span class="status-tag status-' + statusClass(item.status) + '">' + esc(statusLabel(item.status)) + '</span>';
     const city = edit ? '<input class="cell-input city-input" aria-label="Город" data-field="city" ' + controls + 'value="' + esc(item.city) + '" maxlength="120" placeholder="Не указан">' : esc(item.city || "—");
     const assignee = assign ? '<select class="cell-select assignee-select" aria-label="Ответственный" data-field="assignee_id" ' + controls + '>' + selectOptions(cp.options.assignees,item.assignee_id) + '</select>' : esc(item.assignee_name || "Не назначен");
-    return '<tr data-row="' + item.id + '" ' + (cp.selected.has(item.id) ? 'class="row-selected"' : '') + '>' + (col ? '<td class="check-cell"><input type="checkbox" data-select="' + item.id + '" aria-label="Выбрать ' + esc(item.name) + '" ' + (cp.selected.has(item.id) ? 'checked' : '') + '></td>' : '') + '<td><div class="name-cell">' + name + (edit ? '<button class="icon-button open-record" data-detail="' + item.id + '" aria-label="Открыть карточку ' + esc(item.name) + '">' + icon("open") + '</button>' : '') + '</div><span class="record-address">' + esc(item.address || "Адрес не указан") + '</span>' + (item.network ? '<span class="network-badge">Сеть: ' + esc(item.network.name) + '</span>' : '') + '</td><td>' + phone + '</td><td>' + status + '</td><td>' + city + '</td><td>' + assignee + '</td>' + (removable ? '<td class="row-actions">' + (cpRowCan(item,"delete") ? '<button class="icon-button archive-record" data-archive="' + item.id + '" aria-label="Переместить в корзину ' + esc(item.name) + '">' + icon("archive") + '</button>' : '') + '</td>' : '') + '</tr>';
+    return '<tr data-row="' + item.id + '" ' + (cp.selected.has(item.id) ? 'class="row-selected"' : '') + '>' + (col ? '<td class="check-cell" data-label="Выбрать запись"><input type="checkbox" data-select="' + item.id + '" aria-label="Выбрать ' + esc(item.name) + '" ' + (cp.selected.has(item.id) ? 'checked' : '') + '></td>' : '') + '<td class="record-primary" data-label="Название"><div class="name-cell">' + name + (edit ? '<button class="icon-button open-record" data-detail="' + item.id + '" aria-label="Открыть карточку ' + esc(item.name) + '">' + icon("open") + '</button>' : '') + '</div><span class="record-address">' + esc(item.address || "Адрес не указан") + '</span>' + (item.network ? '<span class="network-badge">Сеть: ' + esc(item.network.name) + '</span>' : '') + '</td><td data-label="Телефон">' + phone + '</td><td data-label="Статус">' + status + '</td><td data-label="Город">' + city + '</td><td data-label="Ответственный">' + assignee + '</td>' + (removable ? '<td class="row-actions" data-label="Действия">' + (cpRowCan(item,"delete") ? '<button class="icon-button archive-record" data-archive="' + item.id + '" aria-label="Переместить в корзину ' + esc(item.name) + '">' + icon("archive") + '</button>' : '') + '</td>' : '') + '</tr>';
   }).join("") + '</tbody></table></div>' + (!items.length ? '<div class="table-empty">' + icon("counterparties") + '<h2>' + (cp.q || cp.status || cp.city || cp.assignee ? "Ничего не найдено" : "Начните с первого контрагента") + '</h2><p>' + (preview ? "Подключите сервер, чтобы создавать и редактировать клиентскую базу." : cp.q || cp.status || cp.city || cp.assignee ? "Попробуйте изменить поисковый запрос или сбросить фильтры." : cpCan("create") ? "Добавьте компанию и назначьте сотрудника, который будет с ней работать." : "Здесь появятся контрагенты, которых назначит вам руководитель.") + '</p>' + (cpCan("create") && !cp.q && !cp.status && !cp.city && !cp.assignee ? btn(icon("plus") + "Добавить контрагента", "first-counterparty") : '') + '</div>' : '');
+  if(phoneLayout()&&items.length) table.innerHTML=(col?'<label class="phone-select-all"><input type="checkbox" id="select-page" aria-label="Выбрать всех контрагентов на странице"> Выбрать страницу</label>':"")+'<div class="phone-counterparties">'+items.map(item=>{
+    const edit=manage&&cpRowCan(item,"edit"), assign=edit&&cpRowCan(item,"assign");
+    const telephone=String(item.phone||"").replace(/[^+0-9]/g,"");
+    return '<article class="cp-phone-card '+(cp.selected.has(item.id)?'row-selected':"")+'" data-row="'+item.id+'"><div class="cp-phone-card-top">'+(col?'<input type="checkbox" data-select="'+item.id+'" aria-label="Выбрать '+esc(item.name)+'" '+(cp.selected.has(item.id)?'checked':"")+'>':"")+'<button class="cp-phone-title" data-detail="'+item.id+'">'+esc(item.name)+'</button><button class="icon-button" data-row-menu="'+item.id+'" aria-label="Действия: '+esc(item.name)+'">'+icon("more")+'</button></div><p class="cp-phone-address">'+esc([item.city,item.address].filter(Boolean).join(", ")||"Адрес не указан")+'</p>'+(item.network?'<span class="network-badge">Сеть: '+esc(item.network.name)+'</span>':"")+'<div class="cp-phone-fields"><div><span class="cp-field-label">Телефон</span>'+(telephone?'<a class="cp-phone-number" href="tel:'+esc(telephone)+'">'+esc(item.phone)+'</a>':'<span>Не указан</span>')+'</div><div><span class="cp-field-label">Ответственный</span>'+(assign?'<button class="cp-quick-assignee" data-quick="assignee_id" data-record="'+item.id+'">'+esc(item.assignee_name||"Не назначен")+icon("chevron")+'</button>':'<span>'+esc(item.assignee_name||"Не назначен")+'</span>')+'</div></div><div class="cp-phone-status">'+(edit?'<button class="status-tag status-'+statusClass(item.status)+'" data-quick="status" data-record="'+item.id+'">'+esc(statusLabel(item.status))+icon("chevron")+'</button>':'<span class="status-tag status-'+statusClass(item.status)+'">'+esc(statusLabel(item.status))+'</span>')+'</div></article>';
+  }).join("")+'</div>';
+  table.querySelectorAll("[data-row-menu]").forEach(control=>control.onclick=()=>counterpartyMenu(items.find(i=>i.id===Number(control.dataset.rowMenu)),body));
+  table.querySelectorAll("[data-quick]").forEach(control=>control.onclick=()=>quickCounterparty(items.find(i=>i.id===Number(control.dataset.record)),control.dataset.quick,body));
   action(table, "first-counterparty", () => counterpartyDialog(null, body));
   if (removable) table.querySelectorAll("[data-row]").forEach(row => row.oncontextmenu = e => { const item = items.find(i => i.id === Number(row.dataset.row)); if (item && cpRowCan(item,"delete")) { e.preventDefault(); archiveDialog([item.id], body); } });
   table.querySelectorAll("[data-detail]").forEach(b => b.onclick = () => openCounterparty(Number(b.dataset.detail), body));
@@ -634,7 +686,7 @@ function renderCounterpartyRows(body, preview = false) {
   });
   table.querySelectorAll("[data-select]").forEach(input => input.onchange = () => {
     const id = Number(input.dataset.select); if (input.checked) cp.selected.add(id); else cp.selected.delete(id);
-    input.closest("tr").classList.toggle("row-selected", input.checked); updateSelection(body);
+    input.closest("[data-row]").classList.toggle("row-selected", input.checked); updateSelection(body);
   });
   const all = table.querySelector("#select-page");
   if (all) all.onchange = () => { for (const item of items) { if (all.checked) cp.selected.add(item.id); else cp.selected.delete(item.id); } renderCounterpartyRows(body); };
@@ -646,6 +698,21 @@ function renderCounterpartyRows(body, preview = false) {
   previous.onclick = () => { cp.page--; cp.selected.clear(); loadCounterpartyRows(body, preview); };
   next.onclick = () => { cp.page++; cp.selected.clear(); loadCounterpartyRows(body, preview); };
   updateSelection(body);
+}
+function counterpartyMenu(item,body) {
+  if(!item)return;
+  modal("Контрагент",'<div class="phone-action-list"><strong>'+esc(item.name)+'</strong>'+btn("Открыть карточку","phone-open-record","secondary")+(cpRowCan(item,"edit")?btn("Изменить данные","phone-edit-record","secondary"):"")+(cpRowCan(item,"delete")?btn("В корзину","phone-archive-record","text-danger"):"")+'</div>');
+  dialog.classList.add("phone-action-sheet");
+  action(dialog,"phone-open-record",()=>openCounterparty(item.id,body));
+  action(dialog,"phone-edit-record",()=>counterpartyDialog(item,body));
+  action(dialog,"phone-archive-record",()=>archiveDialog([item.id],body));
+}
+function quickCounterparty(item,key,body) {
+  if(!item||!cpRowCan(item,"edit")||(key==="assignee_id"&&!cpRowCan(item,"assign")))return;
+  const context=captureContext(), title=key==="status"?"Статус контрагента":"Ответственный";
+  modal(title,'<form class="stack"><p>'+esc(item.name)+'</p><label>'+title+'<select name="value">'+(key==="status"?cp.options.statuses.map(s=>'<option value="'+esc(s.key)+'" '+(s.key===item.status?'selected':"")+'>'+esc(s.label)+'</option>').join(""):selectOptions(cp.options.assignees,item.assignee_id))+'</select></label>'+submit("Сохранить")+'</form>');
+  dialog.classList.add("phone-action-sheet");const ownModal=modalEpoch;
+  bindForm(dialog,async values=>{if(!currentContext(context,body)||ownModal!==modalEpoch)return;const value=key==="assignee_id"?(values.value?Number(values.value):null):values.value;const result=await request("counterparties/"+item.id+"/update",{[key]:value,version:item.version});if(!currentContext(context,body)||ownModal!==modalEpoch)return;Object.assign(item,result.counterparty);dialog.close();renderCounterpartyRows(body);toast("Изменения сохранены");});
 }
 function updateSelection(body) {
   const bar = body.querySelector(".bulk-bar"); bar.hidden = !cp.selected.size;
@@ -689,6 +756,7 @@ async function openCounterparty(id, body) {
     if (!currentContext(context, body) || ownModal !== modalEpoch) return;
     const item = data.counterparty;
     const manage = cpRowCan(item,"edit");
+    if(phoneLayout()){await mobileCounterparty(item,body);return;}
     modal(item.name,'<div class="record-summary"><span class="status-tag status-' + statusClass(item.status) + '">' + esc(statusLabel(item.status)) + '</span><dl><div><dt>Телефон</dt><dd>' + esc(item.phone || "Не указан") + '</dd></div><div><dt>Адрес</dt><dd>' + esc([item.city,item.address].filter(Boolean).join(", ") || "Не указан") + '</dd></div><div><dt>Сайт</dt><dd id="record-website"></dd></div><div><dt>Ответственный</dt><dd>' + esc(item.assignee_name || "Не назначен") + '</dd></div></dl>' + (manage ? btn("Изменить данные", "edit-record", "secondary") : '') + '</div><div class="tabs record-tabs">' + ["contacts","conversations","location"].map((k,i) => btn(["Контакты","Разговоры","Местонахождение"][i],"record-"+k,i ? "" : "active")).join("") + '</div><div class="record-tab-body"></div>');
     dialog.classList.add("wide-dialog");
     const website = dialog.querySelector("#record-website"); website.textContent = item.website || "Не указан";
@@ -718,6 +786,24 @@ async function openCounterparty(id, body) {
     for (const key of ["contacts","conversations","location"]) action(dialog,"record-"+key,() => tab(key));
     tab("contacts");
   } catch (err) { if (currentContext(context, body)) toast(err.message,true); }
+}
+async function mobileCounterparty(item,body) {
+  const manage=cpRowCan(item,"edit"), telephone=String(item.phone||"").replace(/[^+0-9]/g,"");
+  modal(item.name,'<nav class="tabs record-tabs" aria-label="Разделы карточки">'+[["details","Детали"],["contacts","Контакты"],["conversations","Разговоры"],["location","Карта"]].map(([key,label])=>btn(label,"record-"+key,key==="details"?"active":"")).join("")+'</nav><div class="record-tab-body"></div><footer class="phone-record-footer">'+(telephone?'<a class="secondary" href="tel:'+esc(telephone)+'">Позвонить</a>':"")+(manage?btn("Изменить","phone-edit","btn"):"")+(cpRowCan(item,"delete")?btn("В корзину","phone-archive","text-danger"):"")+'</footer>');
+  dialog.classList.add("phone-record");
+  const back=dialog.querySelector('[data-act="close"]');back.innerHTML=icon("back");back.setAttribute("aria-label","Назад к контрагентам");
+  action(dialog,"phone-edit",()=>counterpartyDialog(item,body));action(dialog,"phone-archive",()=>archiveDialog([item.id],body));
+  const detailModal=modalEpoch;let active="",version=0,cleanups=[];
+  const clear=()=>{for(const fn of cleanups.splice(0)){try{fn();}catch{}}};modalCleanups.push(clear);
+  async function tab(key){clear();active=key;const own=++version;dialog.querySelectorAll('.record-tabs button').forEach(button=>button.classList.toggle("active",button.dataset.act==="record-"+key));const target=dialog.querySelector('.record-tab-body');const ctx=featureContext(target,()=>detailModal===modalEpoch&&dialog.open&&active===key&&own===version,cleanups);
+    if(key==="details"){
+      target.innerHTML='<section class="phone-record-section"><h3>О контрагенте</h3><dl><div><dt>Название</dt><dd>'+esc(item.name)+'</dd></div><div><dt>Статус</dt><dd>'+esc(statusLabel(item.status))+'</dd></div><div><dt>Ответственный</dt><dd>'+esc(item.assignee_name||"Не назначен")+'</dd></div></dl></section><section class="phone-record-section"><h3>Контактные данные</h3><dl><div><dt>Телефон</dt><dd>'+esc(item.phone||"Не указан")+'</dd></div><div><dt>Адрес</dt><dd>'+esc([item.city,item.address].filter(Boolean).join(", ")||"Не указан")+'</dd></div><div><dt>Сайт</dt><dd data-phone-website>'+esc(item.website||"Не указан")+'</dd></div></dl></section>';
+      if(item.website){try{const url=new URL(item.website);if(["https:","http:"].includes(url.protocol)){const link=document.createElement("a");link.href=url.href;link.textContent=item.website;link.target="_blank";link.rel="noopener noreferrer";target.querySelector('[data-phone-website]').replaceChildren(link);}}catch{}}return;
+    }
+    if(key==="location"){const address=[item.city,item.address].filter(Boolean).join(", ");target.innerHTML=address?'<section class="phone-record-section"><h3>Местонахождение</h3><p>'+esc(address)+'</p><a class="secondary map-link" target="_blank" rel="noopener noreferrer" href="https://yandex.ru/maps/?text='+esc(encodeURIComponent(address))+'">Открыть в Яндекс Картах</a></section>':'<p class="meta">Адрес не указан.</p>';return;}
+    target.innerHTML='<p class="loading">Загрузка…</p>';try{const render=window.CRMContent?.[key==="contacts"?"openContacts":"openCalls"];if(!render)throw new Error("Модуль данных не загрузился.");await render(ctx,item);}catch(error){if(ctx.current())renderError(target,error.message,()=>tab(key));}
+  }
+  for(const key of ["details","contacts","conversations","location"])action(dialog,"record-"+key,()=>tab(key));await tab("details");
 }
 async function trashDialog(body) {
   const context = captureContext();
@@ -777,7 +863,7 @@ function clearImportState() {
   state.nodes = null;
   if (dialog.open) dialog.close();
   dialog.replaceChildren();
-  dialog.classList.remove("import-dialog", "wide-dialog");
+  dialog.classList.remove("import-dialog", "wide-dialog", "phone-record", "phone-menu-dialog", "phone-action-sheet");
   dialog.removeAttribute("aria-busy");
 }
 function currentImport(state) {
@@ -927,6 +1013,7 @@ async function downloadImportTemplate(state,format) {
   state.controller = new AbortController();
   renderImportState(state);
   try {
+    if (nativeDownload("counterparties/import/template?format=" + format,"crm-counterparties-template." + format)) return;
     const blob = await importRequest("counterparties/import/template?format=" + format,{signal:state.controller.signal,blob:true});
     if (!currentImport(state) || operation !== state.operation) return;
     const href = URL.createObjectURL(blob);
@@ -993,12 +1080,15 @@ function signalNotification() {
   oscillator.stop(soundContext.currentTime + 0.3);
 }
 function startNotifications(ctx) {
-  const rail = document.createElement("aside"); rail.className = "notification-rail"; rail.setAttribute("aria-label","Уведомления"); document.body.append(rail);
-  let stopped = false, pending = false, preferences = {}, items = [], expanded = true;
+  const rail = document.createElement("aside"); rail.id="notification-panel"; rail.className = "notification-rail"; rail.setAttribute("aria-label","Уведомления"); document.body.append(rail);
+  const mobileToggle=app.querySelector('[data-act="notifications"]');
+  let stopped = false, pending = false, preferences = {}, items = [], expanded = !window.matchMedia?.("(max-width:760px), (max-width:1024px) and (pointer:coarse)").matches;
   const current = () => !stopped && ctx.current();
   function render() {
     if (!current()) return;
     const active = items.filter(n => !n.resolved_at && (!n.read_at || (n.requires_ack && !n.acknowledged_at)));
+    rail.classList.toggle("mobile-expanded",expanded);
+    if(mobileToggle){mobileToggle.innerHTML=icon("bell")+'<span class="mobile-notification-count" '+(active.length?'':'hidden')+'>'+active.length+'</span>';mobileToggle.setAttribute("aria-label","Уведомления: "+active.length);mobileToggle.setAttribute("aria-expanded",String(expanded));mobileToggle.onclick=()=>{expanded=!expanded;render();};}
     rail.innerHTML = '<div class="notification-head"><button type="button" data-toggle aria-expanded="' + expanded + '">Уведомления <span class="count-badge">' + active.length + '</span></button><button type="button" class="text-button" data-prefs aria-label="Настроить уведомления">Настройки</button></div><div class="notification-items" ' + (expanded ? '' : 'hidden') + '>' + active.slice(0,8).map(n => '<article class="notification-item ' + (n.requires_ack && !n.acknowledged_at ? 'urgent' : '') + '"><strong>' + esc(n.title) + '</strong><p>' + esc(n.body) + '</p><div class="actions">' + (n.requires_ack && !n.acknowledged_at ? '<button type="button" class="btn" data-ack="' + n.id + '">Увидел</button>' : '<button type="button" class="secondary" data-read="' + n.id + '">Прочитано</button>') + (["overdue","supervisor_alert"].includes(n.kind) ? '<button type="button" class="text-button" data-stop="' + n.id + '">Остановить мои тревоги</button>' : '') + '</div></article>').join('') + (!active.length ? '<p class="meta notification-empty">Новых уведомлений нет.</p>' : '') + '</div><p class="error" data-notification-error role="status"></p>';
     rail.querySelector('[data-toggle]').onclick = () => { expanded = !expanded; render(); };
     rail.querySelector('[data-prefs]').onclick = notificationPreferences;
