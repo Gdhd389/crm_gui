@@ -1,0 +1,11 @@
+{
+  "name": "sostav-crm-interface-checks",
+  "private": true,
+  "scripts": {
+    "test": "node tests/session-state.mjs",
+    "test:mobile": "node tests/mobile-ui.mjs"
+  },
+  "devDependencies": {
+    "playwright": "1.62.1"
+  }
+}
